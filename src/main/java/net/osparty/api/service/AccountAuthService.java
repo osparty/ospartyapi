@@ -105,11 +105,12 @@ public class AccountAuthService {
 	 * Issue a credential binding {@code accountHash} to the machine that asked, or empty when enrolment is
 	 * off or the account already has more machines than makes sense.
 	 *
-	 * @param label a client-reported name for the device (e.g. its hostname), shown back in the device list
-	 *     so "which one is this" has an answer better than a bare timestamp. Best-effort and unverified --
-	 *     purely a display convenience, never used to decide anything. Null when the client sent none.
+	 * <p>The credential starts unlabelled: the device list shows its enrolment date until the user renames
+	 * it. Deliberately no client-supplied name here -- clients used to report their machine's hostname at
+	 * the handshake, and hub review rejected sending that, so the only way a device gets a name is
+	 * {@link #renameDevice}.
 	 */
-	public Optional<Issued> enrol(long accountHash, String clientIp, String label) {
+	public Optional<Issued> enrol(long accountHash, String clientIp) {
 		if (!enrolmentEnabled) {
 			return Optional.empty();
 		}
@@ -130,7 +131,7 @@ public class AccountAuthService {
 			return Optional.empty();
 		}
 		String token = mintToken();
-		store.insert(hash(token), accountHash, sanitizeLabel(label));
+		store.insert(hash(token), accountHash, null);
 		store.logEnrolment(accountHash, clientIp, true);
 		log.info("Enrolled the first device for account {}", accountHash);
 		return Optional.of(new Issued(token, accountHash, true));
@@ -249,11 +250,10 @@ public class AccountAuthService {
 	 * @param code the code the challenger presents
 	 * @param challengerSessionId the session id of the challenger
 	 * @param clientIp the challenger's IP
-	 * @param label the challenger's device label, as in {@link #enrol}
 	 * @return issued credential if valid, empty if code is wrong, expired, or not pending
 	 */
 	public Optional<Issued> validateCouplingCode(long accountHash, String code, String challengerSessionId,
-		String clientIp, String label) {
+		String clientIp) {
 		Optional<CouplingCodeStore.Pending> found = couplings.get(accountHash);
 		if (found.isEmpty()) {
 			return Optional.empty();
@@ -276,7 +276,7 @@ public class AccountAuthService {
 		// Adds a machine. The one that displayed the code keeps working: the point of coupling is to let
 		// somebody prove they hold the account's existing machine, not to make them give it up. An account
 		// ends up with the set of machines its owner has actually stood in front of.
-		return enrolCoupled(accountHash, clientIp, label);
+		return enrolCoupled(accountHash, clientIp);
 	}
 
 	/**
@@ -285,14 +285,14 @@ public class AccountAuthService {
 	 * <p>Separate from {@link #enrol} because that one refuses an account which already has a credential --
 	 * which is what sends a second machine here in the first place.
 	 */
-	private Optional<Issued> enrolCoupled(long accountHash, String clientIp, String label) {
+	private Optional<Issued> enrolCoupled(long accountHash, String clientIp) {
 		int existing = store.countActiveByAccountHash(accountHash);
 		if (existing >= MAX_DEVICES) {
 			log.warn("Refusing coupled enrolment for account {}: already has {} devices", accountHash, existing);
 			return Optional.empty();
 		}
 		String token = mintToken();
-		store.insert(hash(token), accountHash, sanitizeLabel(label));
+		store.insert(hash(token), accountHash, null);
 		store.logEnrolment(accountHash, clientIp, false);
 		log.info("Coupled a device for account {} (device {} of this account)", accountHash, existing + 1);
 		return Optional.of(new Issued(token, accountHash, false));

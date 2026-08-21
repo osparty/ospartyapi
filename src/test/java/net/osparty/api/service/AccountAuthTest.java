@@ -24,7 +24,7 @@ class AccountAuthTest {
 
 	@Test
 	void anIssuedTokenResolvesToTheAccountItWasIssuedFor() {
-		AccountAuthService.Issued issued = auth.enrol(4242L, "1.2.3.4", null).orElseThrow();
+		AccountAuthService.Issued issued = auth.enrol(4242L, "1.2.3.4").orElseThrow();
 
 		assertThat(auth.accountFor(issued.token())).contains(4242L);
 		assertThat(issued.firstDevice()).isTrue();
@@ -32,7 +32,7 @@ class AccountAuthTest {
 
 	@Test
 	void anythingWeDidNotIssueResolvesToNobody() {
-		auth.enrol(4242L, null, null);
+		auth.enrol(4242L, null);
 
 		assertThat(auth.accountFor("not-a-token-we-minted")).isEmpty();
 		assertThat(auth.accountFor("")).isEmpty();
@@ -42,7 +42,7 @@ class AccountAuthTest {
 	/** The token is never stored, so a dump of the table is not a set of working credentials. */
 	@Test
 	void thePlaintextTokenIsNotKept() {
-		AccountAuthService.Issued issued = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued issued = auth.enrol(4242L, null).orElseThrow();
 
 		assertThat(store.findActiveByAccountHash(4242L))
 			.singleElement()
@@ -55,16 +55,16 @@ class AccountAuthTest {
 	 */
 	@Test
 	void aSecondMachineDoesNotEnrolOnItsOwn() {
-		AccountAuthService.Issued desktop = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued desktop = auth.enrol(4242L, null).orElseThrow();
 
-		assertThat(auth.enrol(4242L, null, null)).isEmpty();
+		assertThat(auth.enrol(4242L, null)).isEmpty();
 		assertThat(auth.accountFor(desktop.token())).contains(4242L);
 		assertThat(auth.devices(4242L)).hasSize(1);
 	}
 
 	@Test
 	void revokingSignsTheMachineOut() {
-		AccountAuthService.Issued desktop = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued desktop = auth.enrol(4242L, null).orElseThrow();
 
 		auth.revoke(desktop.token());
 
@@ -75,10 +75,10 @@ class AccountAuthTest {
 	/** With nothing left holding the account, the next machine is a first machine again. */
 	@Test
 	void anAccountWithNoMachinesEnrolsPlainlyAgain() {
-		AccountAuthService.Issued desktop = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued desktop = auth.enrol(4242L, null).orElseThrow();
 		auth.revoke(desktop.token());
 
-		assertThat(auth.enrol(4242L, null, null)).isPresent();
+		assertThat(auth.enrol(4242L, null)).isPresent();
 	}
 
 	/**
@@ -87,7 +87,7 @@ class AccountAuthTest {
 	 */
 	@Test
 	void everyEnrolmentIsRecorded() {
-		auth.enrol(4242L, "1.2.3.4", null);
+		auth.enrol(4242L, "1.2.3.4");
 
 		assertThat(store.enrolments()).hasSize(1);
 		assertThat(store.enrolments().get(0).firstDevice()).isTrue();
@@ -102,9 +102,9 @@ class AccountAuthTest {
 	 */
 	@Test
 	void revokeDeviceWithdrawsAMachineByIdFromAnotherMachine() {
-		AccountAuthService.Issued lost = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued lost = auth.enrol(4242L, null).orElseThrow();
 		AccountAuthService.Issued current = auth.validateCouplingCode(4242L,
-			auth.generateCouplingCode(4242L, "current").orElseThrow(), "current", null, null).orElseThrow();
+			auth.generateCouplingCode(4242L, "current").orElseThrow(), "current", null).orElseThrow();
 		String lostDeviceId = auth.devices(4242L).stream()
 			.filter(d -> !d.tokenHash().equals(digestOf(current.token())))
 			.findFirst().orElseThrow().tokenHash();
@@ -118,7 +118,7 @@ class AccountAuthTest {
 	/** A device id only means something on the account it belongs to. */
 	@Test
 	void revokeDeviceRefusesADeviceBelongingToAnotherAccount() {
-		AccountAuthService.Issued other = auth.enrol(9999L, null, null).orElseThrow();
+		AccountAuthService.Issued other = auth.enrol(9999L, null).orElseThrow();
 		String otherDeviceId = auth.devices(9999L).get(0).tokenHash();
 
 		assertThat(auth.revokeDevice(4242L, otherDeviceId)).isFalse();
@@ -127,7 +127,7 @@ class AccountAuthTest {
 
 	@Test
 	void revokeDeviceIsFalseForAnUnknownOrAlreadyRevokedId() {
-		AccountAuthService.Issued desktop = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued desktop = auth.enrol(4242L, null).orElseThrow();
 		String deviceId = auth.devices(4242L).get(0).tokenHash();
 		auth.revoke(desktop.token());
 
@@ -137,34 +137,20 @@ class AccountAuthTest {
 
 	// ---- device labels -------------------------------------------------------
 
+	/**
+	 * No client-supplied name exists at enrolment: clients used to report their machine's hostname and hub
+	 * review rejected sending it. The list shows the enrolment date until the user renames the device.
+	 */
 	@Test
-	void enrolCapturesTheReportedDeviceLabel() {
-		auth.enrol(4242L, null, "DESKTOP-ABC123");
-
-		assertThat(auth.devices(4242L)).singleElement()
-			.satisfies(d -> assertThat(d.label()).isEqualTo("DESKTOP-ABC123"));
-	}
-
-	/** A blank label reads as "none reported", not as an empty string sitting in the device list. */
-	@Test
-	void enrolFoldsABlankLabelToNull() {
-		auth.enrol(4242L, null, "   ");
+	void aFreshDeviceStartsUnlabelled() {
+		auth.enrol(4242L, null);
 
 		assertThat(auth.devices(4242L)).singleElement().satisfies(d -> assertThat(d.label()).isNull());
 	}
 
-	/** The column is 64 chars wide; a client that reports more must not fail the enrolment over it. */
-	@Test
-	void enrolTruncatesAnOverlongLabel() {
-		auth.enrol(4242L, null, "x".repeat(100));
-
-		assertThat(auth.devices(4242L)).singleElement()
-			.satisfies(d -> assertThat(d.label()).hasSize(64));
-	}
-
 	@Test
 	void renameDeviceChangesTheLabelFromAnotherMachine() {
-		AccountAuthService.Issued desktop = auth.enrol(4242L, null, "Desktop").orElseThrow();
+		AccountAuthService.Issued desktop = auth.enrol(4242L, null).orElseThrow();
 		String deviceId = auth.devices(4242L).get(0).tokenHash();
 
 		assertThat(auth.renameDevice(4242L, deviceId, "Home PC")).isTrue();
@@ -174,11 +160,36 @@ class AccountAuthTest {
 		assertThat(auth.accountFor(desktop.token())).contains(4242L);
 	}
 
+	/** A blank label reads as "none set", not as an empty string sitting in the device list. */
+	@Test
+	void renameFoldsABlankLabelToNull() {
+		auth.enrol(4242L, null);
+		String deviceId = auth.devices(4242L).get(0).tokenHash();
+		auth.renameDevice(4242L, deviceId, "Desktop");
+
+		assertThat(auth.renameDevice(4242L, deviceId, "   ")).isTrue();
+
+		assertThat(auth.devices(4242L)).singleElement().satisfies(d -> assertThat(d.label()).isNull());
+	}
+
+	/** The column is 64 chars wide; a rename that brings more must not fail over it. */
+	@Test
+	void renameTruncatesAnOverlongLabel() {
+		auth.enrol(4242L, null);
+		String deviceId = auth.devices(4242L).get(0).tokenHash();
+
+		assertThat(auth.renameDevice(4242L, deviceId, "x".repeat(100))).isTrue();
+
+		assertThat(auth.devices(4242L)).singleElement()
+			.satisfies(d -> assertThat(d.label()).hasSize(64));
+	}
+
 	/** Same ownership boundary as revokeDevice, and for the same reason: a digest is not a secret. */
 	@Test
 	void renameDeviceRefusesADeviceBelongingToAnotherAccount() {
-		auth.enrol(9999L, null, "Other's PC");
+		auth.enrol(9999L, null);
 		String otherDeviceId = auth.devices(9999L).get(0).tokenHash();
+		auth.renameDevice(9999L, otherDeviceId, "Other's PC");
 
 		assertThat(auth.renameDevice(4242L, otherDeviceId, "Mine now")).isFalse();
 		assertThat(auth.devices(9999L)).singleElement()
@@ -187,7 +198,7 @@ class AccountAuthTest {
 
 	@Test
 	void renameDeviceIsFalseForAnUnknownOrAlreadyRevokedId() {
-		AccountAuthService.Issued desktop = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued desktop = auth.enrol(4242L, null).orElseThrow();
 		String deviceId = auth.devices(4242L).get(0).tokenHash();
 		auth.revoke(desktop.token());
 
@@ -215,11 +226,11 @@ class AccountAuthTest {
 	 */
 	@Test
 	void aValidCodeAddsAMachineWithoutTakingTheFirst() {
-		AccountAuthService.Issued desktop = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued desktop = auth.enrol(4242L, null).orElseThrow();
 		String code = auth.generateCouplingCode(4242L, "challenger").orElseThrow();
 
 		AccountAuthService.Issued laptop =
-			auth.validateCouplingCode(4242L, code, "challenger", "1.2.3.4", null).orElseThrow();
+			auth.validateCouplingCode(4242L, code, "challenger", "1.2.3.4").orElseThrow();
 
 		assertThat(auth.accountFor(laptop.token())).contains(4242L);
 		assertThat(auth.accountFor(desktop.token())).contains(4242L);
@@ -229,11 +240,11 @@ class AccountAuthTest {
 	/** And again, so an account accumulates the machines its owner has actually stood in front of. */
 	@Test
 	void aThirdMachineCouplesTheSameWay() {
-		AccountAuthService.Issued first = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued first = auth.enrol(4242L, null).orElseThrow();
 		AccountAuthService.Issued second = auth.validateCouplingCode(4242L,
-			auth.generateCouplingCode(4242L, "second").orElseThrow(), "second", null, null).orElseThrow();
+			auth.generateCouplingCode(4242L, "second").orElseThrow(), "second", null).orElseThrow();
 		AccountAuthService.Issued third = auth.validateCouplingCode(4242L,
-			auth.generateCouplingCode(4242L, "third").orElseThrow(), "third", null, null).orElseThrow();
+			auth.generateCouplingCode(4242L, "third").orElseThrow(), "third", null).orElseThrow();
 
 		assertThat(auth.accountFor(first.token())).contains(4242L);
 		assertThat(auth.accountFor(second.token())).contains(4242L);
@@ -243,9 +254,9 @@ class AccountAuthTest {
 	/** Signing one machine out leaves the rest alone: they are separate credentials, not one shared seat. */
 	@Test
 	void revokingOneCoupledMachineLeavesTheOthers() {
-		AccountAuthService.Issued desktop = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued desktop = auth.enrol(4242L, null).orElseThrow();
 		AccountAuthService.Issued laptop = auth.validateCouplingCode(4242L,
-			auth.generateCouplingCode(4242L, "challenger").orElseThrow(), "challenger", null, null).orElseThrow();
+			auth.generateCouplingCode(4242L, "challenger").orElseThrow(), "challenger", null).orElseThrow();
 
 		auth.revoke(laptop.token());
 
@@ -255,10 +266,10 @@ class AccountAuthTest {
 
 	@Test
 	void aWrongCodeAddsNothing() {
-		AccountAuthService.Issued desktop = auth.enrol(4242L, null, null).orElseThrow();
+		AccountAuthService.Issued desktop = auth.enrol(4242L, null).orElseThrow();
 		auth.generateCouplingCode(4242L, "challenger");
 
-		assertThat(auth.validateCouplingCode(4242L, "000000", "challenger", null, null)).isEmpty();
+		assertThat(auth.validateCouplingCode(4242L, "000000", "challenger", null)).isEmpty();
 		assertThat(auth.accountFor(desktop.token())).contains(4242L);
 	}
 
@@ -268,27 +279,27 @@ class AccountAuthTest {
 	 */
 	@Test
 	void aCodeIsOnlyGoodForTheSessionItWasIssuedTo() {
-		auth.enrol(4242L, null, null);
+		auth.enrol(4242L, null);
 		String code = auth.generateCouplingCode(4242L, "challenger").orElseThrow();
 
-		assertThat(auth.validateCouplingCode(4242L, code, "somebody-else", null, null)).isEmpty();
+		assertThat(auth.validateCouplingCode(4242L, code, "somebody-else", null)).isEmpty();
 		// Still spendable by the session it belongs to: a refusal must not consume it.
-		assertThat(auth.validateCouplingCode(4242L, code, "challenger", null, null)).isPresent();
+		assertThat(auth.validateCouplingCode(4242L, code, "challenger", null)).isPresent();
 	}
 
 	@Test
 	void aCodeCannotBeSpentTwice() {
-		auth.enrol(4242L, null, null);
+		auth.enrol(4242L, null);
 		String code = auth.generateCouplingCode(4242L, "challenger").orElseThrow();
-		auth.validateCouplingCode(4242L, code, "challenger", null, null);
+		auth.validateCouplingCode(4242L, code, "challenger", null);
 
-		assertThat(auth.validateCouplingCode(4242L, code, "challenger", null, null)).isEmpty();
+		assertThat(auth.validateCouplingCode(4242L, code, "challenger", null)).isEmpty();
 	}
 
 	/** One request at a time, so a second challenger cannot start a race for the same account. */
 	@Test
 	void onlyOneCouplingIsPendingAtATime() {
-		auth.enrol(4242L, null, null);
+		auth.enrol(4242L, null);
 		auth.generateCouplingCode(4242L, "challenger").orElseThrow();
 
 		assertThat(auth.generateCouplingCode(4242L, "another")).isEmpty();
@@ -300,7 +311,7 @@ class AccountAuthTest {
 	 */
 	@Test
 	void anAbandonedCouplingDoesNotBlockTheNextOne() {
-		auth.enrol(4242L, null, null);
+		auth.enrol(4242L, null);
 		auth.generateCouplingCode(4242L, "challenger").orElseThrow();
 
 		auth.cancelCoupling(4242L);
@@ -311,7 +322,7 @@ class AccountAuthTest {
 	/** Six digits, so it can be read off one screen and typed into another without ambiguity. */
 	@Test
 	void theCodeIsSixDigits() {
-		auth.enrol(4242L, null, null);
+		auth.enrol(4242L, null);
 
 		assertThat(auth.generateCouplingCode(4242L, "challenger").orElseThrow()).matches("\\d{6}");
 	}
@@ -321,15 +332,15 @@ class AccountAuthTest {
 	void enrolmentIssuesNothingWhileItIsSwitchedOff() {
 		AccountAuthService disabled = new AccountAuthService(store, new LocalCouplingCodeStore(), false);
 
-		assertThat(disabled.enrol(4242L, null, null)).isEmpty();
+		assertThat(disabled.enrol(4242L, null)).isEmpty();
 		assertThat(store.findActiveByAccountHash(4242L)).isEmpty();
 	}
 
 	/** Both spellings of "logged out". Enrolling one would bind every logged-out client to one identity. */
 	@Test
 	void thereIsNoAccountToEnrolWhenNobodyIsLoggedIn() {
-		assertThat(auth.enrol(0L, null, null)).isEmpty();
-		assertThat(auth.enrol(-1L, null, null)).isEmpty();
+		assertThat(auth.enrol(0L, null)).isEmpty();
+		assertThat(auth.enrol(-1L, null)).isEmpty();
 	}
 
 	// ---- public player id ---------------------------------------------------

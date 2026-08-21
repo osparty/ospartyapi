@@ -72,7 +72,7 @@ class BoardBroadcasterDeviceTest {
 
 	@Test
 	void anAuthenticatedSessionListsItsOwnDevice() throws Exception {
-		auth.enrol(4242L, null, null);
+		auth.enrol(4242L, null);
 
 		send(session, "{\"type\":\"listDevices\"}");
 
@@ -83,7 +83,7 @@ class BoardBroadcasterDeviceTest {
 
 	@Test
 	void anUnauthenticatedSessionCannotRevokeADevice() throws Exception {
-		auth.enrol(4242L, null, null);
+		auth.enrol(4242L, null);
 		String deviceId = auth.devices(4242L).get(0).tokenHash();
 		CollectingSession stranger = new CollectingSession("stranger");
 		board.onOpen(stranger, "9.9.9.9");
@@ -100,7 +100,7 @@ class BoardBroadcasterDeviceTest {
 	 */
 	@Test
 	void aSessionCannotRevokeAnotherAccountsDeviceByNamingItsHash() throws Exception {
-		auth.enrol(9999L, null, null);
+		auth.enrol(9999L, null);
 		String otherDeviceId = auth.devices(9999L).get(0).tokenHash();
 
 		// session is authenticated as 4242; the frame tries to act on 9999's device anyway.
@@ -114,7 +114,7 @@ class BoardBroadcasterDeviceTest {
 
 	@Test
 	void anAuthenticatedSessionRevokesItsOwnDeviceById() throws Exception {
-		auth.enrol(4242L, null, null);
+		auth.enrol(4242L, null);
 		String deviceId = auth.devices(4242L).get(0).tokenHash();
 
 		send(session, "{\"type\":\"revokeDevice\",\"deviceId\":\"" + deviceId + "\"}");
@@ -127,8 +127,9 @@ class BoardBroadcasterDeviceTest {
 
 	@Test
 	void anUnauthenticatedSessionCannotRenameADevice() throws Exception {
-		auth.enrol(4242L, null, "Desktop");
+		auth.enrol(4242L, null);
 		String deviceId = auth.devices(4242L).get(0).tokenHash();
+		auth.renameDevice(4242L, deviceId, "Desktop");
 		CollectingSession stranger = new CollectingSession("stranger");
 		board.onOpen(stranger, "9.9.9.9");
 
@@ -141,8 +142,9 @@ class BoardBroadcasterDeviceTest {
 
 	@Test
 	void aSessionCannotRenameAnotherAccountsDeviceByNamingItsHash() throws Exception {
-		auth.enrol(9999L, null, "Other's PC");
+		auth.enrol(9999L, null);
 		String otherDeviceId = auth.devices(9999L).get(0).tokenHash();
+		auth.renameDevice(9999L, otherDeviceId, "Other's PC");
 
 		send(session, "{\"type\":\"renameDevice\",\"accountHash\":9999,\"deviceId\":\"" + otherDeviceId
 			+ "\",\"label\":\"Mine now\"}");
@@ -155,7 +157,7 @@ class BoardBroadcasterDeviceTest {
 
 	@Test
 	void anAuthenticatedSessionRenamesItsOwnDevice() throws Exception {
-		auth.enrol(4242L, null, "Desktop");
+		auth.enrol(4242L, null);
 		String deviceId = auth.devices(4242L).get(0).tokenHash();
 
 		send(session, "{\"type\":\"renameDevice\",\"deviceId\":\"" + deviceId + "\",\"label\":\"Home PC\"}");

@@ -143,7 +143,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 	 * needs it.
 	 */
 	public void onOpen(net.osparty.api.transport.SocketSession session, String clientIp) {
-		onOpen(session, clientIp, null, null);
+		onOpen(session, clientIp, null);
 	}
 
 	/**
@@ -152,16 +152,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 	 *     the Discord frames act on this one whatever they name.
 	 */
 	public void onOpen(net.osparty.api.transport.SocketSession session, String clientIp, Long authenticated) {
-		onOpen(session, clientIp, authenticated, null);
-	}
-
-	/**
-	 * @param deviceLabel a client-reported name for this device (e.g. its hostname), carried only as far as
-	 *     an enrolment that happens on this connection -- see {@link AccountAuthService#enrol}.
-	 */
-	public void onOpen(net.osparty.api.transport.SocketSession session, String clientIp, Long authenticated,
-		String deviceLabel) {
-		Subscriber sub = new Subscriber(session, clientIp, deviceLabel);
+		Subscriber sub = new Subscriber(session, clientIp);
 		if (authenticated != null) {
 			sub.authenticated = true;
 			sub.accountHash = authenticated;
@@ -718,7 +709,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			});
 			return;
 		}
-		auth.enrol(in.accountHash(), sub.clientIp, sub.deviceLabel).ifPresent(issued -> {
+		auth.enrol(in.accountHash(), sub.clientIp).ifPresent(issued -> {
 			sub.authenticated = true;
 			sub.accountHash = issued.accountHash();
 			sendAuthIssued(sub, issued);
@@ -786,7 +777,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			return;
 		}
 		Optional<net.osparty.api.service.AccountAuthService.Issued> result = auth.validateCouplingCode(
-			in.accountHash(), in.code(), sub.session.id(), sub.clientIp, sub.deviceLabel);
+			in.accountHash(), in.code(), sub.session.id(), sub.clientIp);
 		if (result.isPresent()) {
 			sub.authenticated = true;
 			sub.accountHash = result.get().accountHash();
@@ -1787,8 +1778,6 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		final net.osparty.api.transport.SocketSession session;
 		/** Captured at the handshake: the seam carries frames, not the servlet's attribute bag. */
 		final String clientIp;
-		/** Captured at the handshake, as reported by the client. Used only as an enrolment's initial label. */
-		final String deviceLabel;
 		volatile boolean subscribed;
 		/** Whether this client asked for gzipped binary frames rather than JSON text. */
 		volatile boolean compressed;
@@ -1810,9 +1799,8 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		 */
 		final java.util.Set<String> warnedTypes = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-		Subscriber(net.osparty.api.transport.SocketSession session, String clientIp, String deviceLabel) {
+		Subscriber(net.osparty.api.transport.SocketSession session, String clientIp) {
 			this.clientIp = clientIp;
-			this.deviceLabel = deviceLabel;
 			this.session = session;
 		}
 

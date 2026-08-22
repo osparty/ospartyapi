@@ -50,19 +50,23 @@ public class DiscordLinkController {
 		if (state.startsWith(DiscordRecoveryService.STATE_PREFIX)) {
 			return recover(code, state);
 		}
-		Optional<Long> accountHash = links.consumeNonce(state);
-		if (accountHash.isEmpty()) {
+		Optional<DiscordLinkService.LinkNonce> nonce = links.consumeNonce(state);
+		if (nonce.isEmpty()) {
 			return page("Link expired", "This link expired or was already used. Start again from RuneLite.");
 		}
 		Optional<DiscordLinkService.Link> user = oauth.exchangeForUser(code);
 		if (user.isEmpty()) {
 			return page("Link failed", "Couldn't verify your Discord account. Please try again.");
 		}
-		// Verified: the socket that started this had already proved it was this account -- handleStartDiscordLink
-		// refuses otherwise -- which is what makes the resulting row usable for recovery later.
-		links.link(accountHash.get(), user.get().discordId(), user.get().username(), true);
-		log.info("Linked accountHash {} to Discord user {} ({})",
-			accountHash.get(), user.get().discordId(), user.get().username());
+		// The link is trusted for recovery only when the socket that started it had proved it was this
+		// account. That fact is carried in the nonce, not assumed here: startDiscordLink lets an
+		// unauthenticated client link its own account while the account has no credential yet, and such a
+		// link must be stored unverified so it can never later settle a recovery on an account someone
+		// merely named.
+		links.link(nonce.get().accountHash(), user.get().discordId(), user.get().username(),
+			nonce.get().verified());
+		log.info("Linked accountHash {} to Discord user {} ({}) verified={}",
+			nonce.get().accountHash(), user.get().discordId(), user.get().username(), nonce.get().verified());
 		return page("Linked!", "Your Discord account <b>" + escape(user.get().username())
 			+ "</b> is now linked to your OSRS account. You can close this tab and return to RuneLite.");
 	}

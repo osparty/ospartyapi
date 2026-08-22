@@ -67,10 +67,46 @@ public class DiscordLinkService {
 		return !clientId.isBlank() && !redirectUri.isBlank();
 	}
 
-	public String beginLink(long accountHash) {
+	/**
+	 * Begin an OAuth link for {@code accountHash}.
+	 *
+	 * @param verified whether the session that asked had actually proved it was this account. It is carried
+	 *     through the nonce and stamped onto the resulting link, because only a link a proven owner made may
+	 *     later settle a recovery. A link started by an unauthenticated own-account client (allowed only
+	 *     while the account has no credential) is {@code false}: it lights up a badge, nothing more.
+	 */
+	public String beginLink(long accountHash, boolean verified) {
 		String nonce = newNonce();
-		redis.opsForValue().set(NONCE_KEY + nonce, Long.toString(accountHash), NONCE_TTL);
+		redis.opsForValue().set(NONCE_KEY + nonce, encodeNonce(accountHash, verified), NONCE_TTL);
 		return authorizeUrl(nonce);
+	}
+
+	/** What a returning link callback carries: the account, and whether its session had proved ownership. */
+	public record LinkNonce(long accountHash, boolean verified) {
+	}
+
+	/** {@code "<accountHash>:<0|1>"}. A colon cannot appear in a decimal long, so the split is unambiguous. */
+	static String encodeNonce(long accountHash, boolean verified) {
+		return accountHash + ":" + (verified ? "1" : "0");
+	}
+
+	static Optional<LinkNonce> decodeNonce(String stored) {
+		if (stored == null) {
+			return Optional.empty();
+		}
+		int sep = stored.indexOf(':');
+		try {
+			if (sep < 0) {
+				// A nonce written before verification was carried in it (an in-flight link across a deploy):
+				// treat as unverified rather than fail, since it predates the guarantee the flag makes.
+				return Optional.of(new LinkNonce(Long.parseLong(stored), false));
+			}
+			return Optional.of(new LinkNonce(Long.parseLong(stored.substring(0, sep)),
+				"1".equals(stored.substring(sep + 1))));
+		}
+		catch (NumberFormatException e) {
+			return Optional.empty();
+		}
 	}
 
 	/**
@@ -86,22 +122,17 @@ public class DiscordLinkService {
 			+ "&response_type=code&scope=identify&state=" + URLEncoder.encode(state, StandardCharsets.UTF_8);
 	}
 
-	public Optional<Long> consumeNonce(String nonce) {
+	public Optional<LinkNonce> consumeNonce(String nonce) {
 		if (nonce == null || nonce.isBlank()) {
 			return Optional.empty();
 		}
 		String key = NONCE_KEY + nonce;
-		String hash = redis.opsForValue().get(key);
-		if (hash == null) {
+		String stored = redis.opsForValue().get(key);
+		if (stored == null) {
 			return Optional.empty();
 		}
 		redis.delete(key);
-		try {
-			return Optional.of(Long.parseLong(hash));
-		}
-		catch (NumberFormatException e) {
-			return Optional.empty();
-		}
+		return decodeNonce(stored);
 	}
 
 	/**

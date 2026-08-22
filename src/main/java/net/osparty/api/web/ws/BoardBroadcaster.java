@@ -594,22 +594,32 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 	 * merely typed and then "recover" the account it belongs to. The circularity is the whole reason the
 	 * research doc made this a prerequisite rather than a follow-up.
 	 *
-	 * <p>Only applied to accounts that have a credential. One that has never enrolled has nothing to
-	 * authenticate against, and its links are marked unverified anyway, so they buy no recovery.
+	 * <p>Decisive once an account holds a credential, and independent of the enrolment flag. A previous
+	 * version short-circuited to "allowed" whenever {@code !enrolmentEnabled()}, so pausing enrolment -- the
+	 * posture the auth docs recommend -- widened link/unlink to any unauthenticated caller. An attacker could
+	 * then clear a victim's verified link, plant its own, and drive Discord recovery off it to take an
+	 * enrolled account. Pausing new enrolment must never widen who may write an existing account's link.
+	 *
+	 * <p>An account with no credential has nothing to authenticate against, so an unidentified own-account
+	 * client is still let through (the legacy pre-auth case the wild is full of). The link it produces is
+	 * stamped unverified by {@link #handleStartDiscordLink}, so it grants a badge and never a recovery.
 	 */
 	private boolean ownsAccountForLinking(Subscriber sub, Inbound in, String frame) {
 		if (!actingOnOwnAccount(sub, in, frame)) {
 			return false;
 		}
-		if (!auth.enrolmentEnabled() || !auth.hasActiveCredential(in.accountHash())) {
-			return true;
-		}
+		// The holder of this account's credential is its owner and may link or unlink freely.
 		if (sub.authenticated && sub.accountHash != null && sub.accountHash.equals(in.accountHash())) {
 			return true;
 		}
-		log.warn("Refused {}: session={} is not signed in as account {}",
-			frame, sub.session.id(), in.accountHash());
-		return false;
+		// Has a credential but this session is not it: refuse, whether or not new enrolment is accepted.
+		if (auth.hasActiveCredential(in.accountHash())) {
+			log.warn("Refused {}: session={} is not signed in as account {}",
+				frame, sub.session.id(), in.accountHash());
+			return false;
+		}
+		// No credential yet: nothing to prove ownership against. Allowed, but the resulting link is unverified.
+		return true;
 	}
 
 	private void handleStartDiscordLink(Subscriber sub, Inbound in) {
@@ -625,7 +635,13 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			sendError(sub, null, "sign in on this device first");
 			return;
 		}
-		String url = discordLinks.beginLink(in.accountHash());
+		// Verified only when this connection has actually proved it is this account. ownsAccountForLinking
+		// lets an unauthenticated own-account client through while the account has no credential; that link
+		// must be stored unverified, or it becomes a way to claim an account by naming its hash and then
+		// "recovering" it.
+		boolean verified = sub.authenticated && sub.accountHash != null
+			&& sub.accountHash.equals(in.accountHash());
+		String url = discordLinks.beginLink(in.accountHash(), verified);
 		send(sub, Outbound.discordLinkUrl(version.get(), url));
 	}
 

@@ -77,7 +77,12 @@ public class AccountAuthService {
 		CouplingCodeStore couplings,
 		// Enrolment stays off until raw account hashes have stopped leaving the server (research doc
 		// §10.1). Verification of already-issued credentials is always on: it can only ever refuse.
-		@Value("${app.auth.enrolment-enabled:true}") boolean enrolmentEnabled) {
+		//
+		// Defaults to false, deliberately. The documentation above has always said enrolment ships off,
+		// but the default said otherwise, so any deployment that did not set the flag minted credentials on
+		// trust-on-first-use while account hashes were still discoverable -- the exact precondition §10.1
+		// forbids. Off is the safe default; prod turns it on explicitly once the hashes stop leaking.
+		@Value("${app.auth.enrolment-enabled:false}") boolean enrolmentEnabled) {
 		this.store = store;
 		this.recovery = recovery;
 		this.couplings = couplings;
@@ -378,6 +383,11 @@ public class AccountAuthService {
 	 *     account's.
 	 */
 	public Optional<Issued> redeemRecoveryCode(long accountHash, String code, String clientIp, String label) {
+		if (!enrolmentEnabled) {
+			// Checked before the code is spent, not only in enrolCoupled: refusing after markUsed would burn
+			// a one-time code for an enrolment the kill-switch was never going to allow.
+			return Optional.empty();
+		}
 		if (accountHash == 0 || accountHash == -1 || code == null) {
 			return Optional.empty();
 		}
@@ -409,7 +419,7 @@ public class AccountAuthService {
 	 * better be able to say precisely why it believes what it believes.
 	 */
 	public Optional<Issued> enrolVerified(long accountHash, String clientIp, String label, String how) {
-		if (accountHash == 0 || accountHash == -1) {
+		if (!enrolmentEnabled || accountHash == 0 || accountHash == -1) {
 			return Optional.empty();
 		}
 		log.info("Enrolling a device for account {} on proof: {}", accountHash, how);
@@ -479,6 +489,15 @@ public class AccountAuthService {
 	 * which is what sends a second machine here in the first place.
 	 */
 	private Optional<Issued> enrolCoupled(long accountHash, String clientIp, String label) {
+		if (!enrolmentEnabled) {
+			// The kill-switch is absolute: while enrolment is off, no path mints a credential. Coupling, a
+			// recovery code, and Discord recovery all funnel through here, so this one check closes every
+			// door but the first-device one (which {@link #enrol} already guards). Without it, "enrolment
+			// off" -- the posture the class doc recommends -- stopped only the front door while recovery
+			// stayed a second one, and an attacker could still obtain a credential on any account.
+			log.warn("Refusing credential issuance for account {}: enrolment is switched off", accountHash);
+			return Optional.empty();
+		}
 		int existing = store.countActiveByAccountHash(accountHash);
 		if (existing >= MAX_DEVICES) {
 			log.warn("Refusing coupled enrolment for account {}: already has {} devices", accountHash, existing);

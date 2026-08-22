@@ -108,6 +108,16 @@ app:
     purge-cron: "0 30 4 * * *"
     # Salt for the stored reporter IP hash. Raw IPs are never persisted.
     ip-hash-pepper: ${REPORT_IP_PEPPER:}
+  auth:
+    # Trust-on-first-use enrolment is OFF until raw account hashes have stopped leaving the server
+    # (WEBSOCKET_AUTH_RESEARCH.md §10.1). While off, NO path mints a credential -- not the first device,
+    # not coupling, not a recovery code, not Discord recovery. Turn on only once hashes no longer ride the
+    # wire; before then an attacker who harvested one can squat the account before its owner ever connects.
+    enrolment-enabled: ${APP_AUTH_ENROLMENT_ENABLED:false}
+    # Per-deployment secret that makes public player ids non-reversible. Empty falls back to a public dev
+    # salt (dev/test only, logs an error); production must set it and never change it (rotating renames
+    # every player at once).
+    player-id-salt: ${APP_AUTH_PLAYER_ID_SALT:}
   discord:
     service-url: ${DISCORD_SERVICE_URL:}
     internal-token: ${DISCORD_INTERNAL_TOKEN:}

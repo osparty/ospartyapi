@@ -57,7 +57,8 @@ class NettySocketServerTest {
 			new net.osparty.api.repository.InMemoryAccountRecoveryRepository(),
 			new net.osparty.api.service.LocalCouplingCodeStore(), true);
 		server = new NettySocketServer(
-			new PartyFrameHandler(manager, mapper, admissions), null, 0, meters, false, auth);
+			new PartyFrameHandler(manager, mapper, admissions), null, 0, meters, false, auth,
+			new net.osparty.api.service.LocalAbuseBlocklist());
 		server.start();
 	}
 

@@ -56,13 +56,17 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 	private final EnumMap<Route, AtomicInteger> open = new EnumMap<>(Route.class);
 	/** Observes how fast clients talk and connect. Currently records; see {@link SocketRateLimiter}. */
 	private final SocketRateLimiter limiter;
+	/** Operator blocklist; a blocked IP or account is refused at handshake. May be null. */
+	private final net.osparty.api.service.AbuseBlocklist blocklist;
 
 	NettySocketHandler(PartyFrameHandler frames, BoardBroadcaster board, LongAdder dropped,
-		io.micrometer.core.instrument.MeterRegistry meters, SocketRateLimiter limiter) {
+		io.micrometer.core.instrument.MeterRegistry meters, SocketRateLimiter limiter,
+		net.osparty.api.service.AbuseBlocklist blocklist) {
 		this.frames = frames;
 		this.board = board;
 		this.dropped = dropped;
 		this.limiter = limiter;
+		this.blocklist = blocklist;
 		for (Route route : new Route[] { Route.BOARD, Route.MUX }) {
 			AtomicInteger count = new AtomicInteger();
 			open.put(route, count);
@@ -110,6 +114,15 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 			: new NettySocketSession(ctx.channel(), path, dropped, Mux.LIVE, true);
 
 		String address = clientIp(ctx, complete.requestHeaders());
+		// Refuse a blocked IP or account before the connection is recorded. The account was settled during
+		// the HTTP phase by SocketPathHandler, so it is available here even though it is read again below.
+		Long blockedAccount = ctx.channel().attr(SocketPathHandler.AUTH_ACCOUNT).get();
+		if (blocklist != null && (blocklist.isIpBlocked(address)
+				|| (blockedAccount != null && blocklist.isAccountBlocked(blockedAccount)))) {
+			log.info("Refusing blocked connection: ip={} account={}", address, blockedAccount);
+			ctx.close();
+			return;
+		}
 		if (limiter != null && !limiter.allowConnect(address)) {
 			ctx.close();
 			return;

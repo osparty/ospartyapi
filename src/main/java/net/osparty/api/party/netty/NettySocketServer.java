@@ -73,6 +73,8 @@ public class NettySocketServer implements SmartLifecycle {
 	private final SocketRateLimiter limiter;
 	/** Resolves a presented credential to an account, once per connection, before the upgrade completes. */
 	private final net.osparty.api.service.AccountAuthService auth;
+	/** Operator blocklist, consulted at the handshake to refuse a blocked IP or account. May be null. */
+	private final net.osparty.api.service.AbuseBlocklist blocklist;
 
 	private volatile Channel serverChannel;
 	private volatile boolean running;
@@ -83,11 +85,13 @@ public class NettySocketServer implements SmartLifecycle {
 		// Off by default on purpose: the ceilings are a guess until the metrics say otherwise, and an
 		// enforced guess disconnects players. See SocketRateLimiter.
 		@Value("${app.socket.rate-limit.enforce:false}") boolean enforceRateLimit,
-		net.osparty.api.service.AccountAuthService auth) {
+		net.osparty.api.service.AccountAuthService auth,
+		net.osparty.api.service.AbuseBlocklist blocklist) {
 		this.frames = frames;
 		this.board = board;
 		this.port = port;
 		this.auth = auth;
+		this.blocklist = blocklist;
 		this.limiter = meters == null ? null : new SocketRateLimiter(enforceRateLimit, meters);
 		this.meters = meters;
 	}
@@ -101,7 +105,7 @@ public class NettySocketServer implements SmartLifecycle {
 		// Default sizing: two loops per core, each serving many connections. Sends run on the loop that owns
 		// the channel, so this is the pool the fan-out actually costs.
 		workers = new NioEventLoopGroup();
-		NettySocketHandler handler = new NettySocketHandler(frames, board, dropped, meters, limiter);
+		NettySocketHandler handler = new NettySocketHandler(frames, board, dropped, meters, limiter, blocklist);
 		WebSocketServerProtocolConfig ws = WebSocketServerProtocolConfig.newBuilder()
 			// The path is checked by SocketPathHandler, which has to see it anyway to reject anything else
 			// and to decide which protocols the connection carries. No single prefix covers both endpoints

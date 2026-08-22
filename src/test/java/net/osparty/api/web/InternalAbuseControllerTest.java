@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import net.osparty.api.service.AbuseBlocklist.Kind;
 import net.osparty.api.service.LocalAbuseBlocklist;
+import net.osparty.api.service.RateLimitConfig;
 import net.osparty.api.web.InternalAbuseController.BlockRequest;
+import net.osparty.api.web.InternalAbuseController.RateLimitUpdate;
 import net.osparty.api.web.InternalAbuseController.UnblockRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -15,7 +17,8 @@ import org.springframework.http.HttpStatus;
  */
 class InternalAbuseControllerTest {
 	private final LocalAbuseBlocklist blocklist = new LocalAbuseBlocklist();
-	private final InternalAbuseController controller = new InternalAbuseController(blocklist);
+	private final RateLimitConfig rateLimits = new RateLimitConfig(false, 600, 60, 200, null);
+	private final InternalAbuseController controller = new InternalAbuseController(blocklist, rateLimits);
 
 	@Test
 	void blockThenUnblockFlowsThroughToTheBlocklist() {
@@ -46,12 +49,32 @@ class InternalAbuseControllerTest {
 	}
 
 	@Test
-	void stateReturnsTheCurrentBlocks() {
+	void stateReturnsTheCurrentBlocksAndRateLimits() {
 		controller.block(new BlockRequest(Kind.IP, "9.9.9.9", "flood", "mod:a", null));
 
 		InternalAbuseController.State state = controller.state().getBody();
 		assertThat(state).isNotNull();
 		assertThat(state.blocks()).singleElement()
 			.satisfies(e -> assertThat(e.value()).isEqualTo("9.9.9.9"));
+		assertThat(state.rateLimits().enforce()).isFalse();
+	}
+
+	@Test
+	void aPartialRateLimitUpdateChangesOnlyTheFieldsGiven() {
+		// Flip enforcement on and tighten the concurrency cap; leave the windows untouched.
+		controller.setRateLimits(new RateLimitUpdate(true, null, null, 50));
+
+		assertThat(rateLimits.enforce()).isTrue();
+		assertThat(rateLimits.maxConcurrentPerIp()).isEqualTo(50);
+		assertThat(rateLimits.framesPerWindow()).isEqualTo(600);
+		assertThat(rateLimits.connectsPerWindow()).isEqualTo(60);
+	}
+
+	@Test
+	void aNonPositiveCeilingIsIgnored() {
+		controller.setRateLimits(new RateLimitUpdate(null, 0, -5, null));
+
+		assertThat(rateLimits.framesPerWindow()).isEqualTo(600);
+		assertThat(rateLimits.connectsPerWindow()).isEqualTo(60);
 	}
 }

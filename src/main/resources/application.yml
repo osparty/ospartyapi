@@ -70,6 +70,15 @@ app:
     # Every WebSocket is served by Netty on this port; REST stays on server.port. Tomcat's send path was
     # roughly half this service's CPU, which is why the sockets moved off it (PARTY_V2_OPTIMIZATION.md §6.5.3).
     port: ${APP_SOCKET_PORT:8081}
+    rate-limit:
+      # Off until the ceilings are set from real traffic -- an enforced guess disconnects players. These are
+      # the boot defaults; a Redis hash (abuse:ratelimit) overlays them cluster-wide and /internal/abuse/
+      # ratelimit changes them live, so enforcement can be turned on without a redeploy.
+      enforce: ${APP_SOCKET_RATE_LIMIT_ENFORCE:false}
+      frames-per-window: ${APP_SOCKET_RATE_LIMIT_FRAMES:600}
+      connects-per-window: ${APP_SOCKET_RATE_LIMIT_CONNECTS:60}
+      max-concurrent-per-ip: ${APP_SOCKET_RATE_LIMIT_CONCURRENT:200}
+      refresh-ms: ${APP_SOCKET_RATE_LIMIT_REFRESH_MS:10000}
   party:
     # How long a room with nothing urgent pending may hold its live updates. The aggregation window
     # (aggregate-ms, 300) still governs anything a sender marked urgent — a vital that moved down — so

@@ -82,9 +82,10 @@ public class NettySocketServer implements SmartLifecycle {
 	public NettySocketServer(PartyFrameHandler frames, net.osparty.api.web.ws.BoardBroadcaster board,
 		@Value("${app.socket.port:8081}") int port,
 		io.micrometer.core.instrument.MeterRegistry meters,
-		// Off by default on purpose: the ceilings are a guess until the metrics say otherwise, and an
-		// enforced guess disconnects players. See SocketRateLimiter.
-		@Value("${app.socket.rate-limit.enforce:false}") boolean enforceRateLimit,
+		// Enforcement and ceilings come from RateLimitConfig, which is off by default and runtime-tunable:
+		// the ceilings are a guess until the metrics say otherwise, and an enforced guess disconnects
+		// players. See SocketRateLimiter / RateLimitConfig.
+		net.osparty.api.service.RateLimitConfig rateLimitConfig,
 		net.osparty.api.service.AccountAuthService auth,
 		net.osparty.api.service.AbuseBlocklist blocklist) {
 		this.frames = frames;
@@ -92,7 +93,7 @@ public class NettySocketServer implements SmartLifecycle {
 		this.port = port;
 		this.auth = auth;
 		this.blocklist = blocklist;
-		this.limiter = meters == null ? null : new SocketRateLimiter(enforceRateLimit, meters);
+		this.limiter = meters == null ? null : new SocketRateLimiter(rateLimitConfig, meters);
 		this.meters = meters;
 	}
 

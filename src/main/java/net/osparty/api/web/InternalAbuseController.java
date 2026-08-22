@@ -5,6 +5,7 @@ import java.util.List;
 import net.osparty.api.service.AbuseBlocklist;
 import net.osparty.api.service.AbuseBlocklist.Entry;
 import net.osparty.api.service.AbuseBlocklist.Kind;
+import net.osparty.api.service.RateLimitConfig;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -25,9 +26,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/internal/abuse")
 public class InternalAbuseController {
 	private final AbuseBlocklist blocklist;
+	private final RateLimitConfig rateLimits;
 
-	public InternalAbuseController(AbuseBlocklist blocklist) {
+	public InternalAbuseController(AbuseBlocklist blocklist, RateLimitConfig rateLimits) {
 		this.blocklist = blocklist;
+		this.rateLimits = rateLimits;
 	}
 
 	@PostMapping("/block")
@@ -52,7 +55,31 @@ public class InternalAbuseController {
 
 	@GetMapping("/state")
 	public ResponseEntity<State> state() {
-		return ResponseEntity.ok(new State(blocklist.list()));
+		return ResponseEntity.ok(new State(blocklist.list(), rateLimits.snapshot()));
+	}
+
+	/**
+	 * Change the rate-limit settings live. Only the fields present are applied, so the console can flip
+	 * enforcement without restating every ceiling. Takes effect cluster-wide on the next refresh tick.
+	 */
+	@PostMapping("/ratelimit")
+	public ResponseEntity<RateLimitConfig.Snapshot> setRateLimits(@RequestBody RateLimitUpdate update) {
+		if (update == null) {
+			return ResponseEntity.badRequest().build();
+		}
+		if (update.enforce() != null) {
+			rateLimits.setEnforce(update.enforce());
+		}
+		if (update.framesPerWindow() != null) {
+			rateLimits.setFramesPerWindow(update.framesPerWindow());
+		}
+		if (update.connectsPerWindow() != null) {
+			rateLimits.setConnectsPerWindow(update.connectsPerWindow());
+		}
+		if (update.maxConcurrentPerIp() != null) {
+			rateLimits.setMaxConcurrentPerIp(update.maxConcurrentPerIp());
+		}
+		return ResponseEntity.ok(rateLimits.snapshot());
 	}
 
 	/** @param ttlSeconds omit or non-positive for a block with no expiry (until unblocked). */
@@ -62,6 +89,11 @@ public class InternalAbuseController {
 	public record UnblockRequest(Kind kind, String value) {
 	}
 
-	public record State(List<Entry> blocks) {
+	/** Every field optional: only those present are applied. */
+	public record RateLimitUpdate(Boolean enforce, Integer framesPerWindow, Integer connectsPerWindow,
+		Integer maxConcurrentPerIp) {
+	}
+
+	public record State(List<Entry> blocks, RateLimitConfig.Snapshot rateLimits) {
 	}
 }

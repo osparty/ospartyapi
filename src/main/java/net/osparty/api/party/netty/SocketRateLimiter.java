@@ -2,6 +2,7 @@ package net.osparty.api.party.netty;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import net.osparty.api.service.RateLimitConfig;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -30,29 +31,16 @@ public final class SocketRateLimiter {
 	private static final Logger log = LoggerFactory.getLogger(SocketRateLimiter.class);
 
 	/**
-	 * A party heartbeats every few seconds and sends a live update per tick, so a member in a busy raid sits
-	 * in the low tens per window. This leaves a wide margin over that: the point of the first pass is to
-	 * catch something pathological, not to trim the tail.
+	 * The window each rate is measured over. Fixed rather than tunable: the ceilings (how many per window,
+	 * and the concurrency cap) live in {@link RateLimitConfig} where they move without a redeploy.
 	 */
-	static final int FRAMES_PER_WINDOW = 600;
 	static final long FRAME_WINDOW_MS = 10_000;
-
-	/** A client reconnects on a backoff, and a party re-forming reconnects everyone at once behind one NAT. */
-	static final int CONNECTS_PER_WINDOW = 60;
 	static final long CONNECT_WINDOW_MS = 60_000;
-
-	/**
-	 * A ceiling on how many sockets one address may hold open at once. The rate limits above bound how fast
-	 * an address connects, not how many it parks -- a script can stay under the connect rate and still hold
-	 * thousands of idle sockets. A real client behind a NAT holds a handful (the merged socket is one), so
-	 * this sits far above that; it is here to catch the pathological case, not to trim the tail.
-	 */
-	static final int MAX_CONCURRENT_PER_IP = 200;
 
 	/** Stop tracking addresses if something is cycling through them, rather than growing without bound. */
 	private static final int MAX_TRACKED_ADDRESSES = 50_000;
 
-	private final boolean enforce;
+	private final RateLimitConfig config;
 	private final Counter framesOverLimit;
 	private final Counter connectsOverLimit;
 	private final Counter concurrentOverLimit;
@@ -61,8 +49,8 @@ public final class SocketRateLimiter {
 	/** Live connection count per address, for the concurrency ceiling. Entries self-remove at zero. */
 	private final Map<String, java.util.concurrent.atomic.AtomicInteger> concurrent = new ConcurrentHashMap<>();
 
-	public SocketRateLimiter(boolean enforce, MeterRegistry meters) {
-		this.enforce = enforce;
+	public SocketRateLimiter(RateLimitConfig config, MeterRegistry meters) {
+		this.config = config;
 		this.framesOverLimit = Counter.builder("osparty.socket.ratelimit.frames")
 			.description("Frames that exceeded the per-connection ceiling")
 			.register(meters);
@@ -76,7 +64,7 @@ public final class SocketRateLimiter {
 
 	/** Whether a breach should be acted on, rather than only recorded. */
 	public boolean enforcing() {
-		return enforce;
+		return config.enforce();
 	}
 
 	/** Whether this frame is within the ceiling. Counts and logs either way. */
@@ -84,13 +72,13 @@ public final class SocketRateLimiter {
 		if (sessionId == null) {
 			return true;
 		}
-		if (within(frames, sessionId, FRAME_WINDOW_MS, FRAMES_PER_WINDOW)) {
+		if (within(frames, sessionId, FRAME_WINDOW_MS, config.framesPerWindow())) {
 			return true;
 		}
 		framesOverLimit.increment();
 		log.warn("Socket frame rate over ceiling: session={} limit={}/{}ms enforcing={}",
-			sessionId, FRAMES_PER_WINDOW, FRAME_WINDOW_MS, enforce);
-		return !enforce;
+			sessionId, config.framesPerWindow(), FRAME_WINDOW_MS, config.enforce());
+		return !config.enforce();
 	}
 
 	/** Whether this connection is within the per-address ceiling. Counts and logs either way. */
@@ -98,13 +86,13 @@ public final class SocketRateLimiter {
 		if (address == null || connects.size() > MAX_TRACKED_ADDRESSES) {
 			return true;
 		}
-		if (within(connects, address, CONNECT_WINDOW_MS, CONNECTS_PER_WINDOW)) {
+		if (within(connects, address, CONNECT_WINDOW_MS, config.connectsPerWindow())) {
 			return true;
 		}
 		connectsOverLimit.increment();
 		log.warn("Socket connect rate over ceiling: address={} limit={}/{}ms enforcing={}",
-			address, CONNECTS_PER_WINDOW, CONNECT_WINDOW_MS, enforce);
-		return !enforce;
+			address, config.connectsPerWindow(), CONNECT_WINDOW_MS, config.enforce());
+		return !config.enforce();
 	}
 
 	/**
@@ -122,13 +110,14 @@ public final class SocketRateLimiter {
 			c.incrementAndGet();
 			return c;
 		}).get();
-		if (live <= MAX_CONCURRENT_PER_IP) {
+		int cap = config.maxConcurrentPerIp();
+		if (live <= cap) {
 			return true;
 		}
 		concurrentOverLimit.increment();
 		log.warn("Concurrent sockets over ceiling: address={} live={} limit={} enforcing={}",
-			address, live, MAX_CONCURRENT_PER_IP, enforce);
-		return !enforce;
+			address, live, cap, config.enforce());
+		return !config.enforce();
 	}
 
 	/** Release a connection's slot in the concurrency count. Balances {@link #registerConnection}. */

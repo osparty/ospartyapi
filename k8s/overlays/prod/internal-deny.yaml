@@ -1,0 +1,46 @@
+# W3.2 — block /internal/* from the public internet (defence in depth on top of InternalTokenFilter).
+#
+# The moderation bot and the admin console reach /internal through the in-cluster Service
+# (osparty-api:8080), which never traverses this ingress, so blocking it here does not touch them. Nothing
+# legitimate reaches /internal over the public hostname.
+#
+# How: a second Ingress whose only path is /internal -- longer than the base ingress's "/", so Traefik
+# routes /internal/* here -- carrying a Middleware that denies every source but loopback. No external client
+# is 127.0.0.1, so every public request to /internal gets 403. A wrong middleware ref would only break
+# /internal (which should be unreachable anyway), never the API served by the other ingress.
+#
+# Requires Traefik's kubernetesCRD provider (on by default in the chart). Middleware is `ipAllowList` on
+# Traefik v3 (`ipWhiteList` on v2). Validate against the running Traefik version before relying on it.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: deny-internal
+spec:
+  ipAllowList:
+    sourceRange:
+      - 127.0.0.1/32
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: osparty-api-internal-deny
+  annotations:
+    # <namespace>-<middleware>@kubernetescrd. Namespace is baked into the ref, hence per-overlay.
+    traefik.ingress.kubernetes.io/router.middlewares: osparty-deny-internal@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - api.osparty.net
+      secretName: osparty-api-tls
+  rules:
+    - host: api.osparty.net
+      http:
+        paths:
+          - path: /internal
+            pathType: Prefix
+            backend:
+              service:
+                name: osparty-api
+                port:
+                  name: http

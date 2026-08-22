@@ -40,8 +40,11 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 	private static final Logger log = LoggerFactory.getLogger(NettySocketHandler.class);
 
 	private static final AttributeKey<Conn> CONN = AttributeKey.valueOf("partyConn");
-	/** The client address, kept so the concurrency count can be released when the channel closes. */
-	private static final AttributeKey<String> CLIENT_IP = AttributeKey.valueOf("partyClientIp");
+	/**
+	 * The client address, kept so the concurrency count can be released when the channel closes, and so the
+	 * blocklist sweep can match an open connection. Package-private for {@link NettySocketServer}'s sweep.
+	 */
+	static final AttributeKey<String> CLIENT_IP = AttributeKey.valueOf("partyClientIp");
 
 	private final PartyFrameHandler frames;
 	/** The ad board, sharing every connection with the live party so a client needs one rather than two. */

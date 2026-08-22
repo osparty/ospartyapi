@@ -38,6 +38,7 @@ class NettySocketServerTest {
 	private NettySocketServer server;
 	private io.micrometer.core.instrument.simple.SimpleMeterRegistry meters;
 	private net.osparty.api.service.AccountAuthService auth;
+	private net.osparty.api.service.LocalAbuseBlocklist blocklist;
 	private final List<WebSocketSession> clients = new ArrayList<>();
 
 	@BeforeEach
@@ -56,10 +57,10 @@ class NettySocketServerTest {
 			new net.osparty.api.repository.InMemoryAccountCredentialRepository(),
 			new net.osparty.api.repository.InMemoryAccountRecoveryRepository(),
 			new net.osparty.api.service.LocalCouplingCodeStore(), true);
+		blocklist = new net.osparty.api.service.LocalAbuseBlocklist();
 		server = new NettySocketServer(
 			new PartyFrameHandler(manager, mapper, admissions), null, 0, meters,
-			new net.osparty.api.service.RateLimitConfig(false, 600, 60, 200, null), auth,
-			new net.osparty.api.service.LocalAbuseBlocklist());
+			new net.osparty.api.service.RateLimitConfig(false, 600, 60, 200, null), auth, blocklist);
 		server.start();
 	}
 
@@ -135,6 +136,24 @@ class NettySocketServerTest {
 		waitFor(() -> auth.devices(4242L).get(0).lastSeenAt().isAfter(issuedAt)
 			? mapper.createObjectNode() : null);
 		assertThat(auth.devices(4242L).get(0).lastSeenAt()).isAfter(issuedAt);
+	}
+
+	/**
+	 * A block set while a connection is already open is enforced by the sweep, not only at the next
+	 * handshake -- which is what makes "block this account" take effect now rather than on their reconnect.
+	 * Matched by account here (deterministic), where an IP match would depend on how localhost resolves.
+	 */
+	@Test
+	void aBlockedAccountsOpenConnectionIsSweptClosed() throws Exception {
+		String token = auth.enrol(4242L, null, null).orElseThrow().token();
+		WebSocketSession session = connectAuthenticated("/api/ws", new Collector(Mux.LIVE), token);
+		assertThat(session.isOpen()).isTrue();
+
+		blocklist.block(net.osparty.api.service.AbuseBlocklist.Kind.ACCOUNT, "4242", "abuse", "mod", null);
+		server.enforceBlocklist();
+
+		waitFor(() -> session.isOpen() ? null : mapper.createObjectNode());
+		assertThat(session.isOpen()).isFalse();
 	}
 
 	/** The node-hint form is a different path to the same endpoint, and the client is told where it landed. */

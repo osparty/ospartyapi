@@ -67,6 +67,9 @@ public class NettySocketServer implements SmartLifecycle {
 	private final io.micrometer.core.instrument.MeterRegistry meters;
 	/** Live updates skipped because a client was not draining its socket. Reported at shutdown. */
 	private final LongAdder dropped = new LongAdder();
+	/** Every open channel, so the blocklist sweep can find and close one that has since been blocked. */
+	private final io.netty.channel.group.ChannelGroup channels =
+		new io.netty.channel.group.DefaultChannelGroup(io.netty.util.concurrent.GlobalEventExecutor.INSTANCE);
 
 	private volatile EventLoopGroup boss;
 	private volatile EventLoopGroup workers;
@@ -125,6 +128,7 @@ public class NettySocketServer implements SmartLifecycle {
 			.childHandler(new ChannelInitializer<SocketChannel>() {
 				@Override
 				protected void initChannel(SocketChannel channel) {
+					channels.add(channel);
 					channel.pipeline()
 						.addLast(new HttpServerCodec())
 						.addLast(new HttpObjectAggregator(MAX_HTTP_BYTES))
@@ -175,6 +179,53 @@ public class NettySocketServer implements SmartLifecycle {
 			return address.getPort();
 		}
 		return port;
+	}
+
+	/**
+	 * Close any open connection whose IP or account has since been blocked. A block already refuses new
+	 * connections at the handshake; this is what makes it bite one that is <em>already</em> open, on whichever
+	 * node holds it, without a cross-node message -- the blocklist is cluster-wide, so every node sees the
+	 * same blocks and closes its own matching sockets.
+	 *
+	 * <p>Reads the blocklist once per sweep and does nothing when it is empty, which is almost always -- so on
+	 * the common path this costs one lookup, not one per open connection.
+	 */
+	@org.springframework.scheduling.annotation.Scheduled(fixedDelayString = "${app.socket.blocklist-sweep-ms:5000}")
+	public void enforceBlocklist() {
+		if (!running || blocklist == null || channels.isEmpty()) {
+			return;
+		}
+		java.util.List<net.osparty.api.service.AbuseBlocklist.Entry> blocks = blocklist.list();
+		if (blocks.isEmpty()) {
+			return;
+		}
+		java.util.Set<String> ips = new java.util.HashSet<>();
+		java.util.Set<Long> accounts = new java.util.HashSet<>();
+		for (net.osparty.api.service.AbuseBlocklist.Entry entry : blocks) {
+			if (entry.kind() == net.osparty.api.service.AbuseBlocklist.Kind.IP) {
+				ips.add(entry.value());
+			}
+			else {
+				try {
+					accounts.add(Long.parseLong(entry.value()));
+				}
+				catch (NumberFormatException ignored) {
+					// A non-numeric account block is not one this transport can match; skip it.
+				}
+			}
+		}
+		int closed = 0;
+		for (Channel channel : channels) {
+			String ip = channel.attr(NettySocketHandler.CLIENT_IP).get();
+			Long account = channel.attr(SocketPathHandler.AUTH_ACCOUNT).get();
+			if ((ip != null && ips.contains(ip)) || (account != null && accounts.contains(account))) {
+				channel.close();
+				closed++;
+			}
+		}
+		if (closed > 0) {
+			log.info("Blocklist sweep closed {} open connection(s)", closed);
+		}
 	}
 
 	@Override

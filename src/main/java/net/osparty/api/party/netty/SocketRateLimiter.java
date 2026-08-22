@@ -41,14 +41,25 @@ public final class SocketRateLimiter {
 	static final int CONNECTS_PER_WINDOW = 60;
 	static final long CONNECT_WINDOW_MS = 60_000;
 
+	/**
+	 * A ceiling on how many sockets one address may hold open at once. The rate limits above bound how fast
+	 * an address connects, not how many it parks -- a script can stay under the connect rate and still hold
+	 * thousands of idle sockets. A real client behind a NAT holds a handful (the merged socket is one), so
+	 * this sits far above that; it is here to catch the pathological case, not to trim the tail.
+	 */
+	static final int MAX_CONCURRENT_PER_IP = 200;
+
 	/** Stop tracking addresses if something is cycling through them, rather than growing without bound. */
 	private static final int MAX_TRACKED_ADDRESSES = 50_000;
 
 	private final boolean enforce;
 	private final Counter framesOverLimit;
 	private final Counter connectsOverLimit;
+	private final Counter concurrentOverLimit;
 	private final Map<String, Window> frames = new ConcurrentHashMap<>();
 	private final Map<String, Window> connects = new ConcurrentHashMap<>();
+	/** Live connection count per address, for the concurrency ceiling. Entries self-remove at zero. */
+	private final Map<String, java.util.concurrent.atomic.AtomicInteger> concurrent = new ConcurrentHashMap<>();
 
 	public SocketRateLimiter(boolean enforce, MeterRegistry meters) {
 		this.enforce = enforce;
@@ -57,6 +68,9 @@ public final class SocketRateLimiter {
 			.register(meters);
 		this.connectsOverLimit = Counter.builder("osparty.socket.ratelimit.connects")
 			.description("Connections that exceeded the per-address ceiling")
+			.register(meters);
+		this.concurrentOverLimit = Counter.builder("osparty.socket.ratelimit.concurrent")
+			.description("Connections that exceeded the per-address concurrency ceiling")
 			.register(meters);
 	}
 
@@ -91,6 +105,39 @@ public final class SocketRateLimiter {
 		log.warn("Socket connect rate over ceiling: address={} limit={}/{}ms enforcing={}",
 			address, CONNECTS_PER_WINDOW, CONNECT_WINDOW_MS, enforce);
 		return !enforce;
+	}
+
+	/**
+	 * Register a newly opened connection against its address and report whether it is within the concurrency
+	 * ceiling. The connection is always counted, so {@link #deregisterConnection} must run on close even for
+	 * one this refuses; in observe mode it returns true regardless.
+	 */
+	public boolean registerConnection(String address) {
+		if (address == null) {
+			return true;
+		}
+		int live = concurrent.compute(address, (key, count) -> {
+			java.util.concurrent.atomic.AtomicInteger c =
+				count == null ? new java.util.concurrent.atomic.AtomicInteger() : count;
+			c.incrementAndGet();
+			return c;
+		}).get();
+		if (live <= MAX_CONCURRENT_PER_IP) {
+			return true;
+		}
+		concurrentOverLimit.increment();
+		log.warn("Concurrent sockets over ceiling: address={} live={} limit={} enforcing={}",
+			address, live, MAX_CONCURRENT_PER_IP, enforce);
+		return !enforce;
+	}
+
+	/** Release a connection's slot in the concurrency count. Balances {@link #registerConnection}. */
+	public void deregisterConnection(String address) {
+		if (address == null) {
+			return;
+		}
+		concurrent.compute(address, (key, count) ->
+			count == null || count.decrementAndGet() <= 0 ? null : count);
 	}
 
 	/** Forget a connection's frame budget. Called on close, or the map grows with every session ever seen. */

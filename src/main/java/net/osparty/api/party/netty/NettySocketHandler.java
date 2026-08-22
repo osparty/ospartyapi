@@ -40,6 +40,8 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 	private static final Logger log = LoggerFactory.getLogger(NettySocketHandler.class);
 
 	private static final AttributeKey<Conn> CONN = AttributeKey.valueOf("partyConn");
+	/** The client address, kept so the concurrency count can be released when the channel closes. */
+	private static final AttributeKey<String> CLIENT_IP = AttributeKey.valueOf("partyClientIp");
 
 	private final PartyFrameHandler frames;
 	/** The ad board, sharing every connection with the live party so a client needs one rather than two. */
@@ -123,6 +125,15 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 			ctx.close();
 			return;
 		}
+		if (limiter != null) {
+			// Recorded so the concurrency count is released on close (see channelInactive), even for a
+			// connection the ceiling below refuses.
+			ctx.channel().attr(CLIENT_IP).set(address);
+			if (!limiter.registerConnection(address)) {
+				ctx.close();
+				return;
+			}
+		}
 		if (limiter != null && !limiter.allowConnect(address)) {
 			ctx.close();
 			return;
@@ -203,6 +214,10 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 	public void channelInactive(ChannelHandlerContext ctx) throws Exception {
 		if (limiter != null) {
 			limiter.forget(ctx.channel().id().asLongText());
+			String ip = ctx.channel().attr(CLIENT_IP).getAndSet(null);
+			if (ip != null) {
+				limiter.deregisterConnection(ip);
+			}
 		}
 		Conn conn = ctx.channel().attr(CONN).getAndSet(null);
 		if (conn != null) {

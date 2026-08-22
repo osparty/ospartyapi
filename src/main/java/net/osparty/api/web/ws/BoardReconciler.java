@@ -85,6 +85,9 @@ public class BoardReconciler {
 	@Scheduled(fixedDelayString = "${app.ws.reconcile-interval-ms:5000}")
 	public synchronized void reconcile() {
 		startHistory();
+		// Enriched but NOT wire-projected: this feeds the Known snapshot, which drives voice-channel
+		// teardown (previous.ad().getDiscordChannelId()) and diffing. The board projection that drops
+		// discordChannelId/discordInviteUrl happens at the broadcaster's wire boundary instead.
 		List<Advertisement> current = playerIds.enrichAds(badges.enrichAds(store.list(null)));
 		Map<String, Known> currentById = new HashMap<>();
 		for (Advertisement ad : current) {

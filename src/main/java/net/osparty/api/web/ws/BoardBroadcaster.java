@@ -392,7 +392,37 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 	}
 
 	private Advertisement enriched(Advertisement ad) {
-		return ad == null ? null : playerIds.enrichAds(badges.enrichAds(List.of(ad))).get(0);
+		return ad == null ? null
+			: withoutServerOnlyFields(playerIds.enrichAds(badges.enrichAds(List.of(ad))).get(0));
+	}
+
+	/**
+	 * Drop the fields the board must never put on the wire, always on a fresh copy so the stored ad keeps
+	 * them for server-side use (voice rename/delete). Today that is the party's Discord voice channel:
+	 * {@code discordChannelId}/{@code discordInviteUrl} are server-only here -- the plugin learns its voice
+	 * URL from the live party's own state (the host pushes it with {@code setDiscord}), never from a board
+	 * ad -- so broadcasting them only hands a private channel to every non-member watching the board.
+	 *
+	 * <p>Applied at the enrichment step, which is the one transform every board-bound ad passes through:
+	 * single-ad frames via {@link #enriched}, the per-subscriber snapshot via {@link #sendSnapshot}, and the
+	 * shared board and deltas via {@link BoardReconciler}, which calls this at the same point.
+	 */
+	static List<Advertisement> withoutServerOnlyFields(List<Advertisement> ads) {
+		List<Advertisement> out = new java.util.ArrayList<>(ads.size());
+		for (Advertisement ad : ads) {
+			out.add(withoutServerOnlyFields(ad));
+		}
+		return out;
+	}
+
+	static Advertisement withoutServerOnlyFields(Advertisement ad) {
+		if (ad == null) {
+			return null;
+		}
+		Advertisement copy = Advertisement.copyOf(ad);
+		copy.setDiscordChannelId(null);
+		copy.setDiscordInviteUrl(null);
+		return copy;
 	}
 
 	private void handleUpdate(Subscriber sub, Inbound in) {
@@ -1781,8 +1811,10 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 	 */
 	void publishBoard(List<Advertisement> visible, List<Advertisement> hidden,
 		Map<String, BoardReconciler.Tombstone> tombstones, long prunedThroughSeq) {
-		board = new Board(version.get(), List.copyOf(visible), List.copyOf(hidden),
-			tombstones, prunedThroughSeq);
+		// The wire boundary: the shared board is what snapshot/resume frames are built from, so the
+		// server-only fields are dropped here rather than upstream where the reconciler still needs them.
+		board = new Board(version.get(), List.copyOf(withoutServerOnlyFields(visible)),
+			List.copyOf(withoutServerOnlyFields(hidden)), tombstones, prunedThroughSeq);
 	}
 
 	/**
@@ -1825,7 +1857,8 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 				return;
 			}
 		}
-		List<Advertisement> all = playerIds.enrichAds(badges.enrichAds(store.list(sub.activity)));
+		List<Advertisement> all = withoutServerOnlyFields(
+			playerIds.enrichAds(badges.enrichAds(store.list(sub.activity))));
 		List<Advertisement> list = new java.util.ArrayList<>(all.size());
 		for (Advertisement ad : all) {
 			if (!bans.isHidden(ad) || isOwnAdvertisement(sub, ad)) {
@@ -1997,6 +2030,10 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			return;
 		}
 		long v = version.incrementAndGet();
+		// The wire boundary for created ads: drop the server-only fields before they are serialised into a
+		// batch. Deltas carry none of these fields, so `updated` needs no projection. A fresh local rather
+		// than reassigning the param, which the batch-building lambda below captures.
+		final List<Advertisement> wireCreated = withoutServerOnlyFields(created);
 		// Computed once per tick, and empty on virtually every tick.
 		java.util.Set<String> hiddenIds = null;
 		for (RemovedRef ref : removed) {
@@ -2021,7 +2058,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			}
 			BatchKey key = new BatchKey(sub.activity, suppress);
 			Frame frame = perKey.computeIfAbsent(key,
-				k -> buildBatch(v, k.activity(), created, updated, removed, k.suppress()));
+				k -> buildBatch(v, k.activity(), wireCreated, updated, removed, k.suppress()));
 			if (frame != null) {
 				sendRaw(sub, frame);
 			}

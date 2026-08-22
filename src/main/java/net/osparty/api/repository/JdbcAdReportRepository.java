@@ -3,6 +3,7 @@ package net.osparty.api.repository;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import net.osparty.api.model.AdReport;
 import org.springframework.context.annotation.Profile;
@@ -56,6 +57,15 @@ public class JdbcAdReportRepository implements AdReportRepository {
 			.param(id)
 			.query(MAPPER)
 			.optional();
+	}
+
+	@Override
+	public List<AdReport> listPending(int limit) {
+		return db.sql("SELECT " + COLUMNS + " FROM ad_report WHERE status = 'PENDING' "
+				+ "ORDER BY created_at DESC LIMIT ?")
+			.param(limit)
+			.query(MAPPER)
+			.list();
 	}
 
 	@Override

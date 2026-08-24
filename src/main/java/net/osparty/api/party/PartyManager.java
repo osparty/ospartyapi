@@ -318,6 +318,19 @@ public class PartyManager {
 	}
 
 	/**
+	 * A snapshot of every live room this node owns, for the cluster-wide {@link LivePartyRegistry}. Rooms are
+	 * node-affine, so across the cluster these sets are disjoint — a read merges them by concatenation, no
+	 * de-duplication needed.
+	 */
+	public java.util.List<LiveParty> liveParties() {
+		java.util.List<LiveParty> out = new java.util.ArrayList<>(rooms.size());
+		for (PartyRoom room : rooms.values()) {
+			out.add(room.snapshot());
+		}
+		return out;
+	}
+
+	/**
 	 * Members connected to rooms owned by this node (metrics, and the load this node advertises for
 	 * placement). Connections rather than seats: a room holding a seat for a member whose client went away
 	 * is serving nobody on it, and placement asks what a node is carrying, not what it is remembering.

@@ -29,6 +29,8 @@ final class PartyRoom {
 	final String activityId;
 	/** The node this room lives on — a room only ever exists on its owner. Reported on every welcome. */
 	final String nodeId;
+	/** When this room was created here, for the live-party registry's "age" column. */
+	private final long createdAt = System.currentTimeMillis();
 
 	private final ObjectMapper mapper;
 	/** Turns a member's account hash into the public id the roster carries in its place. */
@@ -724,6 +726,29 @@ final class PartyRoom {
 	int connectedCount() {
 		synchronized (lock) {
 			return sessions.size();
+		}
+	}
+
+	/**
+	 * An immutable snapshot of this room for the cluster-wide {@link LivePartyRegistry}. Takes the lock once
+	 * and reads only counts and member names — never the opaque live state — so it is cheap enough to run for
+	 * every room on a periodic flush. Names are the display names members reported; nameless (not-yet-hello)
+	 * members are counted but left out of the list.
+	 */
+	LiveParty snapshot() {
+		synchronized (lock) {
+			List<String> names = new ArrayList<>(members.size());
+			int pending = 0;
+			for (RoomMember member : members.values()) {
+				if (member.status == RoomMember.Status.PENDING) {
+					pending++;
+				}
+				if (member.name != null && !member.name.isBlank()) {
+					names.add(member.name);
+				}
+			}
+			return new LiveParty(id, activityId, hostName, nodeId, capacity, members.size(), sessions.size(),
+				pending, names, createdAt);
 		}
 	}
 

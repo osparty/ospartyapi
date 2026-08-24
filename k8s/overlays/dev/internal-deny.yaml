@@ -1,0 +1,35 @@
+# W3.2 — block /internal/* from the public internet on the dev host. See prod/internal-deny.yaml for the
+# full rationale. Same shape, adjusted for this overlay: the testing host and the osparty-dev namespace in
+# the middleware ref.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: deny-internal
+spec:
+  ipAllowList:
+    sourceRange:
+      - 127.0.0.1/32
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: osparty-api-internal-deny
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: osparty-dev-deny-internal@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - testing.osparty.net
+      secretName: osparty-api-testing-tls
+  rules:
+    - host: testing.osparty.net
+      http:
+        paths:
+          - path: /internal
+            pathType: Prefix
+            backend:
+              service:
+                name: osparty-api
+                port:
+                  name: http

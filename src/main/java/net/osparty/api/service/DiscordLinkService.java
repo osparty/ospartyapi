@@ -67,37 +67,96 @@ public class DiscordLinkService {
 		return !clientId.isBlank() && !redirectUri.isBlank();
 	}
 
-	public String beginLink(long accountHash) {
+	/**
+	 * Begin an OAuth link for {@code accountHash}.
+	 *
+	 * @param verified whether the session that asked had actually proved it was this account. It is carried
+	 *     through the nonce and stamped onto the resulting link, because only a link a proven owner made may
+	 *     later settle a recovery. A link started by an unauthenticated own-account client (allowed only
+	 *     while the account has no credential) is {@code false}: it lights up a badge, nothing more.
+	 */
+	public String beginLink(long accountHash, boolean verified) {
 		String nonce = newNonce();
-		redis.opsForValue().set(NONCE_KEY + nonce, Long.toString(accountHash), NONCE_TTL);
-		String redirect = URLEncoder.encode(redirectUri, StandardCharsets.UTF_8);
-		return "https://discord.com/oauth2/authorize?client_id=" + clientId
-			+ "&redirect_uri=" + redirect
-			+ "&response_type=code&scope=identify&state=" + nonce;
+		redis.opsForValue().set(NONCE_KEY + nonce, encodeNonce(accountHash, verified), NONCE_TTL);
+		return authorizeUrl(nonce);
 	}
 
-	public Optional<Long> consumeNonce(String nonce) {
-		if (nonce == null || nonce.isBlank()) {
+	/** What a returning link callback carries: the account, and whether its session had proved ownership. */
+	public record LinkNonce(long accountHash, boolean verified) {
+	}
+
+	/** {@code "<accountHash>:<0|1>"}. A colon cannot appear in a decimal long, so the split is unambiguous. */
+	static String encodeNonce(long accountHash, boolean verified) {
+		return accountHash + ":" + (verified ? "1" : "0");
+	}
+
+	static Optional<LinkNonce> decodeNonce(String stored) {
+		if (stored == null) {
 			return Optional.empty();
 		}
-		String key = NONCE_KEY + nonce;
-		String hash = redis.opsForValue().get(key);
-		if (hash == null) {
-			return Optional.empty();
-		}
-		redis.delete(key);
+		int sep = stored.indexOf(':');
 		try {
-			return Optional.of(Long.parseLong(hash));
+			if (sep < 0) {
+				// A nonce written before verification was carried in it (an in-flight link across a deploy):
+				// treat as unverified rather than fail, since it predates the guarantee the flag makes.
+				return Optional.of(new LinkNonce(Long.parseLong(stored), false));
+			}
+			return Optional.of(new LinkNonce(Long.parseLong(stored.substring(0, sep)),
+				"1".equals(stored.substring(sep + 1))));
 		}
 		catch (NumberFormatException e) {
 			return Optional.empty();
 		}
 	}
 
-	/** Binds an OSRS account to a Discord account, replacing any previous binding for that account. */
-	public void link(long accountHash, String discordId, String username) {
-		repository.link(accountHash, discordId, username);
+	/**
+	 * Where to send a browser to have Discord identify its user, carrying {@code state} back to us.
+	 *
+	 * <p>Split out of {@link #beginLink} for {@link DiscordRecoveryService}, which needs the same URL with a
+	 * state of its own -- the two flows share one registered redirect URI and are told apart by the state.
+	 */
+	public String authorizeUrl(String state) {
+		String redirect = URLEncoder.encode(redirectUri, StandardCharsets.UTF_8);
+		return "https://discord.com/oauth2/authorize?client_id=" + clientId
+			+ "&redirect_uri=" + redirect
+			+ "&response_type=code&scope=identify&state=" + URLEncoder.encode(state, StandardCharsets.UTF_8);
+	}
+
+	public Optional<LinkNonce> consumeNonce(String nonce) {
+		if (nonce == null || nonce.isBlank()) {
+			return Optional.empty();
+		}
+		String key = NONCE_KEY + nonce;
+		String stored = redis.opsForValue().get(key);
+		if (stored == null) {
+			return Optional.empty();
+		}
+		redis.delete(key);
+		return decodeNonce(stored);
+	}
+
+	/**
+	 * Binds an OSRS account to a Discord account, replacing any previous binding for that account.
+	 *
+	 * @param verified whether the session that asked for this link had proved it was that account. Only a
+	 *     verified link is ever accepted as proof of ownership by {@link DiscordRecoveryService} -- an
+	 *     unverified one says nothing more than that somebody named the account hash.
+	 */
+	public void link(long accountHash, String discordId, String username, boolean verified) {
+		repository.link(accountHash, discordId, username, verified);
 		mirror(accountHash, new Link(discordId, username));
+	}
+
+	/**
+	 * Whether this account's Discord link was made from a session that had proved it was this account.
+	 *
+	 * <p>Straight to Postgres: the Redis mirror carries only what the badge path needs, and this is asked
+	 * once per recovery attempt rather than once per party member per tick.
+	 */
+	public boolean hasVerifiedLink(long accountHash) {
+		return repository.findByAccountHash(accountHash)
+			.map(DiscordLinkRepository.Link::verified)
+			.orElse(false);
 	}
 
 	public void unlink(long accountHash) {

@@ -2,6 +2,8 @@ package net.osparty.api.party.netty;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import net.osparty.api.service.AbuseOffenders;
+import net.osparty.api.service.RateLimitConfig;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -30,53 +32,73 @@ public final class SocketRateLimiter {
 	private static final Logger log = LoggerFactory.getLogger(SocketRateLimiter.class);
 
 	/**
-	 * A party heartbeats every few seconds and sends a live update per tick, so a member in a busy raid sits
-	 * in the low tens per window. This leaves a wide margin over that: the point of the first pass is to
-	 * catch something pathological, not to trim the tail.
+	 * The window each rate is measured over. Fixed rather than tunable: the ceilings (how many per window,
+	 * and the concurrency cap) live in {@link RateLimitConfig} where they move without a redeploy.
 	 */
-	static final int FRAMES_PER_WINDOW = 600;
 	static final long FRAME_WINDOW_MS = 10_000;
-
-	/** A client reconnects on a backoff, and a party re-forming reconnects everyone at once behind one NAT. */
-	static final int CONNECTS_PER_WINDOW = 60;
 	static final long CONNECT_WINDOW_MS = 60_000;
 
 	/** Stop tracking addresses if something is cycling through them, rather than growing without bound. */
 	private static final int MAX_TRACKED_ADDRESSES = 50_000;
 
-	private final boolean enforce;
+	private final RateLimitConfig config;
+	/** Per-address record of who breached, so the console can show whom to block. May be null. */
+	private final AbuseOffenders offenders;
 	private final Counter framesOverLimit;
 	private final Counter connectsOverLimit;
+	private final Counter concurrentOverLimit;
 	private final Map<String, Window> frames = new ConcurrentHashMap<>();
 	private final Map<String, Window> connects = new ConcurrentHashMap<>();
+	/** Live connection count per address, for the concurrency ceiling. Entries self-remove at zero. */
+	private final Map<String, java.util.concurrent.atomic.AtomicInteger> concurrent = new ConcurrentHashMap<>();
 
-	public SocketRateLimiter(boolean enforce, MeterRegistry meters) {
-		this.enforce = enforce;
+	public SocketRateLimiter(RateLimitConfig config, MeterRegistry meters) {
+		this(config, meters, null);
+	}
+
+	public SocketRateLimiter(RateLimitConfig config, MeterRegistry meters, AbuseOffenders offenders) {
+		this.config = config;
+		this.offenders = offenders;
 		this.framesOverLimit = Counter.builder("osparty.socket.ratelimit.frames")
 			.description("Frames that exceeded the per-connection ceiling")
 			.register(meters);
 		this.connectsOverLimit = Counter.builder("osparty.socket.ratelimit.connects")
 			.description("Connections that exceeded the per-address ceiling")
 			.register(meters);
+		this.concurrentOverLimit = Counter.builder("osparty.socket.ratelimit.concurrent")
+			.description("Connections that exceeded the per-address concurrency ceiling")
+			.register(meters);
 	}
 
 	/** Whether a breach should be acted on, rather than only recorded. */
 	public boolean enforcing() {
-		return enforce;
+		return config.enforce();
 	}
 
 	/** Whether this frame is within the ceiling. Counts and logs either way. */
 	public boolean allowFrame(String sessionId) {
+		return allowFrame(sessionId, null);
+	}
+
+	/**
+	 * Whether this frame is within the ceiling. Counts and logs either way; a breach is also attributed to
+	 * {@code address} for the offenders view (the ceiling itself is per session, not per address, so a client
+	 * cannot dodge it by opening more sockets).
+	 */
+	public boolean allowFrame(String sessionId, String address) {
 		if (sessionId == null) {
 			return true;
 		}
-		if (within(frames, sessionId, FRAME_WINDOW_MS, FRAMES_PER_WINDOW)) {
+		if (within(frames, sessionId, FRAME_WINDOW_MS, config.framesPerWindow())) {
 			return true;
 		}
 		framesOverLimit.increment();
+		if (offenders != null) {
+			offenders.record(address, AbuseOffenders.Breach.FRAME);
+		}
 		log.warn("Socket frame rate over ceiling: session={} limit={}/{}ms enforcing={}",
-			sessionId, FRAMES_PER_WINDOW, FRAME_WINDOW_MS, enforce);
-		return !enforce;
+			sessionId, config.framesPerWindow(), FRAME_WINDOW_MS, config.enforce());
+		return !config.enforce();
 	}
 
 	/** Whether this connection is within the per-address ceiling. Counts and logs either way. */
@@ -84,13 +106,53 @@ public final class SocketRateLimiter {
 		if (address == null || connects.size() > MAX_TRACKED_ADDRESSES) {
 			return true;
 		}
-		if (within(connects, address, CONNECT_WINDOW_MS, CONNECTS_PER_WINDOW)) {
+		if (within(connects, address, CONNECT_WINDOW_MS, config.connectsPerWindow())) {
 			return true;
 		}
 		connectsOverLimit.increment();
+		if (offenders != null) {
+			offenders.record(address, AbuseOffenders.Breach.CONNECT);
+		}
 		log.warn("Socket connect rate over ceiling: address={} limit={}/{}ms enforcing={}",
-			address, CONNECTS_PER_WINDOW, CONNECT_WINDOW_MS, enforce);
-		return !enforce;
+			address, config.connectsPerWindow(), CONNECT_WINDOW_MS, config.enforce());
+		return !config.enforce();
+	}
+
+	/**
+	 * Register a newly opened connection against its address and report whether it is within the concurrency
+	 * ceiling. The connection is always counted, so {@link #deregisterConnection} must run on close even for
+	 * one this refuses; in observe mode it returns true regardless.
+	 */
+	public boolean registerConnection(String address) {
+		if (address == null) {
+			return true;
+		}
+		int live = concurrent.compute(address, (key, count) -> {
+			java.util.concurrent.atomic.AtomicInteger c =
+				count == null ? new java.util.concurrent.atomic.AtomicInteger() : count;
+			c.incrementAndGet();
+			return c;
+		}).get();
+		int cap = config.maxConcurrentPerIp();
+		if (live <= cap) {
+			return true;
+		}
+		concurrentOverLimit.increment();
+		if (offenders != null) {
+			offenders.record(address, AbuseOffenders.Breach.CONCURRENT);
+		}
+		log.warn("Concurrent sockets over ceiling: address={} live={} limit={} enforcing={}",
+			address, live, cap, config.enforce());
+		return !config.enforce();
+	}
+
+	/** Release a connection's slot in the concurrency count. Balances {@link #registerConnection}. */
+	public void deregisterConnection(String address) {
+		if (address == null) {
+			return;
+		}
+		concurrent.compute(address, (key, count) ->
+			count == null || count.decrementAndGet() <= 0 ? null : count);
 	}
 
 	/** Forget a connection's frame budget. Called on close, or the map grows with every session ever seen. */

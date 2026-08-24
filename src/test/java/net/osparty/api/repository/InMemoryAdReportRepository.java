@@ -60,6 +60,16 @@ public class InMemoryAdReportRepository implements AdReportRepository {
 	}
 
 	@Override
+	public List<AdReport> listPending(int limit) {
+		return reports.values().stream()
+			.filter(r -> AdReport.STATUS_PENDING.equals(r.getStatus()))
+			// Newest first; id is monotonic with insertion, so it stands in for created-at without null fuss.
+			.sorted(java.util.Comparator.comparingLong(AdReport::getId).reversed())
+			.limit(Math.max(0, limit))
+			.toList();
+	}
+
+	@Override
 	public int purgePending(Duration olderThan) {
 		Instant cutoff = Instant.now().minus(olderThan);
 		List<Long> stale = reports.values().stream()

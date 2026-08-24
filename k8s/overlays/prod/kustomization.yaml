@@ -6,6 +6,7 @@ resources:
   - ../../base
   - statefulset.yaml
   - pod-services.yaml
+  - internal-deny.yaml
 images:
   - name: ghcr.io/osparty/osparty-api
     newTag: latest

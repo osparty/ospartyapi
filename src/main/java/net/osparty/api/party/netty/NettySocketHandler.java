@@ -40,6 +40,11 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 	private static final Logger log = LoggerFactory.getLogger(NettySocketHandler.class);
 
 	private static final AttributeKey<Conn> CONN = AttributeKey.valueOf("partyConn");
+	/**
+	 * The client address, kept so the concurrency count can be released when the channel closes, and so the
+	 * blocklist sweep can match an open connection. Package-private for {@link NettySocketServer}'s sweep.
+	 */
+	static final AttributeKey<String> CLIENT_IP = AttributeKey.valueOf("partyClientIp");
 
 	private final PartyFrameHandler frames;
 	/** The ad board, sharing every connection with the live party so a client needs one rather than two. */
@@ -56,13 +61,17 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 	private final EnumMap<Route, AtomicInteger> open = new EnumMap<>(Route.class);
 	/** Observes how fast clients talk and connect. Currently records; see {@link SocketRateLimiter}. */
 	private final SocketRateLimiter limiter;
+	/** Operator blocklist; a blocked IP or account is refused at handshake. May be null. */
+	private final net.osparty.api.service.AbuseBlocklist blocklist;
 
 	NettySocketHandler(PartyFrameHandler frames, BoardBroadcaster board, LongAdder dropped,
-		io.micrometer.core.instrument.MeterRegistry meters, SocketRateLimiter limiter) {
+		io.micrometer.core.instrument.MeterRegistry meters, SocketRateLimiter limiter,
+		net.osparty.api.service.AbuseBlocklist blocklist) {
 		this.frames = frames;
 		this.board = board;
 		this.dropped = dropped;
 		this.limiter = limiter;
+		this.blocklist = blocklist;
 		for (Route route : new Route[] { Route.BOARD, Route.MUX }) {
 			AtomicInteger count = new AtomicInteger();
 			open.put(route, count);
@@ -110,6 +119,24 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 			: new NettySocketSession(ctx.channel(), path, dropped, Mux.LIVE, true);
 
 		String address = clientIp(ctx, complete.requestHeaders());
+		// Refuse a blocked IP or account before the connection is recorded. The account was settled during
+		// the HTTP phase by SocketPathHandler, so it is available here even though it is read again below.
+		Long blockedAccount = ctx.channel().attr(SocketPathHandler.AUTH_ACCOUNT).get();
+		if (blocklist != null && (blocklist.isIpBlocked(address)
+				|| (blockedAccount != null && blocklist.isAccountBlocked(blockedAccount)))) {
+			log.info("Refusing blocked connection: ip={} account={}", address, blockedAccount);
+			ctx.close();
+			return;
+		}
+		if (limiter != null) {
+			// Recorded so the concurrency count is released on close (see channelInactive), even for a
+			// connection the ceiling below refuses.
+			ctx.channel().attr(CLIENT_IP).set(address);
+			if (!limiter.registerConnection(address)) {
+				ctx.close();
+				return;
+			}
+		}
 		if (limiter != null && !limiter.allowConnect(address)) {
 			ctx.close();
 			return;
@@ -142,8 +169,10 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 			return;
 		}
 		// Counted once per frame, before the mux split, so the ceiling is on what the connection sends rather
-		// than on what any one protocol on it does.
-		if (limiter != null && !limiter.allowFrame(ctx.channel().id().asLongText())) {
+		// than on what any one protocol on it does. The address rides along only so a breach can be attributed
+		// to an offender; the ceiling itself stays keyed on the session.
+		if (limiter != null
+			&& !limiter.allowFrame(ctx.channel().id().asLongText(), ctx.channel().attr(CLIENT_IP).get())) {
 			return;
 		}
 		ByteBuf content = frame.content();
@@ -189,6 +218,10 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 	public void channelInactive(ChannelHandlerContext ctx) throws Exception {
 		if (limiter != null) {
 			limiter.forget(ctx.channel().id().asLongText());
+			String ip = ctx.channel().attr(CLIENT_IP).getAndSet(null);
+			if (ip != null) {
+				limiter.deregisterConnection(ip);
+			}
 		}
 		Conn conn = ctx.channel().attr(CONN).getAndSet(null);
 		if (conn != null) {

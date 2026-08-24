@@ -170,8 +170,10 @@ final class NettySocketHandler extends SimpleChannelInboundHandler<WebSocketFram
 			return;
 		}
 		// Counted once per frame, before the mux split, so the ceiling is on what the connection sends rather
-		// than on what any one protocol on it does.
-		if (limiter != null && !limiter.allowFrame(ctx.channel().id().asLongText())) {
+		// than on what any one protocol on it does. The address rides along only so a breach can be attributed
+		// to an offender; the ceiling itself stays keyed on the session.
+		if (limiter != null
+			&& !limiter.allowFrame(ctx.channel().id().asLongText(), ctx.channel().attr(CLIENT_IP).get())) {
 			return;
 		}
 		ByteBuf content = frame.content();

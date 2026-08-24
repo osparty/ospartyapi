@@ -90,13 +90,14 @@ public class NettySocketServer implements SmartLifecycle {
 		// players. See SocketRateLimiter / RateLimitConfig.
 		net.osparty.api.service.RateLimitConfig rateLimitConfig,
 		net.osparty.api.service.AccountAuthService auth,
-		net.osparty.api.service.AbuseBlocklist blocklist) {
+		net.osparty.api.service.AbuseBlocklist blocklist,
+		net.osparty.api.service.AbuseOffenders offenders) {
 		this.frames = frames;
 		this.board = board;
 		this.port = port;
 		this.auth = auth;
 		this.blocklist = blocklist;
-		this.limiter = meters == null ? null : new SocketRateLimiter(rateLimitConfig, meters);
+		this.limiter = meters == null ? null : new SocketRateLimiter(rateLimitConfig, meters, offenders);
 		this.meters = meters;
 	}
 

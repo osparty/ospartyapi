@@ -58,9 +58,11 @@ class NettySocketServerTest {
 			new net.osparty.api.repository.InMemoryAccountRecoveryRepository(),
 			new net.osparty.api.service.LocalCouplingCodeStore(), true);
 		blocklist = new net.osparty.api.service.LocalAbuseBlocklist();
+		net.osparty.api.service.AbuseOffenders offenders =
+			new net.osparty.api.service.AbuseOffenders(node, mapper, null);
 		server = new NettySocketServer(
 			new PartyFrameHandler(manager, mapper, admissions), null, 0, meters,
-			new net.osparty.api.service.RateLimitConfig(false, 600, 60, 200, null), auth, blocklist);
+			new net.osparty.api.service.RateLimitConfig(false, 600, 60, 200, null), auth, blocklist, offenders);
 		server.start();
 	}
 

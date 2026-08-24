@@ -5,6 +5,7 @@ import java.util.List;
 import net.osparty.api.service.AbuseBlocklist;
 import net.osparty.api.service.AbuseBlocklist.Entry;
 import net.osparty.api.service.AbuseBlocklist.Kind;
+import net.osparty.api.service.AbuseOffenders;
 import net.osparty.api.service.RateLimitConfig;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,10 +28,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class InternalAbuseController {
 	private final AbuseBlocklist blocklist;
 	private final RateLimitConfig rateLimits;
+	private final AbuseOffenders offenders;
 
-	public InternalAbuseController(AbuseBlocklist blocklist, RateLimitConfig rateLimits) {
+	public InternalAbuseController(AbuseBlocklist blocklist, RateLimitConfig rateLimits,
+		AbuseOffenders offenders) {
 		this.blocklist = blocklist;
 		this.rateLimits = rateLimits;
+		this.offenders = offenders;
 	}
 
 	@PostMapping("/block")
@@ -55,7 +59,7 @@ public class InternalAbuseController {
 
 	@GetMapping("/state")
 	public ResponseEntity<State> state() {
-		return ResponseEntity.ok(new State(blocklist.list(), rateLimits.snapshot()));
+		return ResponseEntity.ok(new State(blocklist.list(), rateLimits.snapshot(), offenders.recent()));
 	}
 
 	/**
@@ -94,6 +98,7 @@ public class InternalAbuseController {
 		Integer maxConcurrentPerIp) {
 	}
 
-	public record State(List<Entry> blocks, RateLimitConfig.Snapshot rateLimits) {
+	public record State(List<Entry> blocks, RateLimitConfig.Snapshot rateLimits,
+		List<AbuseOffenders.Offender> offenders) {
 	}
 }

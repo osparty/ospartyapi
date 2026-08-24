@@ -2,6 +2,7 @@ package net.osparty.api.party.netty;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import net.osparty.api.service.AbuseOffenders;
 import net.osparty.api.service.RateLimitConfig;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,6 +42,8 @@ public final class SocketRateLimiter {
 	private static final int MAX_TRACKED_ADDRESSES = 50_000;
 
 	private final RateLimitConfig config;
+	/** Per-address record of who breached, so the console can show whom to block. May be null. */
+	private final AbuseOffenders offenders;
 	private final Counter framesOverLimit;
 	private final Counter connectsOverLimit;
 	private final Counter concurrentOverLimit;
@@ -50,7 +53,12 @@ public final class SocketRateLimiter {
 	private final Map<String, java.util.concurrent.atomic.AtomicInteger> concurrent = new ConcurrentHashMap<>();
 
 	public SocketRateLimiter(RateLimitConfig config, MeterRegistry meters) {
+		this(config, meters, null);
+	}
+
+	public SocketRateLimiter(RateLimitConfig config, MeterRegistry meters, AbuseOffenders offenders) {
 		this.config = config;
+		this.offenders = offenders;
 		this.framesOverLimit = Counter.builder("osparty.socket.ratelimit.frames")
 			.description("Frames that exceeded the per-connection ceiling")
 			.register(meters);
@@ -69,6 +77,15 @@ public final class SocketRateLimiter {
 
 	/** Whether this frame is within the ceiling. Counts and logs either way. */
 	public boolean allowFrame(String sessionId) {
+		return allowFrame(sessionId, null);
+	}
+
+	/**
+	 * Whether this frame is within the ceiling. Counts and logs either way; a breach is also attributed to
+	 * {@code address} for the offenders view (the ceiling itself is per session, not per address, so a client
+	 * cannot dodge it by opening more sockets).
+	 */
+	public boolean allowFrame(String sessionId, String address) {
 		if (sessionId == null) {
 			return true;
 		}
@@ -76,6 +93,9 @@ public final class SocketRateLimiter {
 			return true;
 		}
 		framesOverLimit.increment();
+		if (offenders != null) {
+			offenders.record(address, AbuseOffenders.Breach.FRAME);
+		}
 		log.warn("Socket frame rate over ceiling: session={} limit={}/{}ms enforcing={}",
 			sessionId, config.framesPerWindow(), FRAME_WINDOW_MS, config.enforce());
 		return !config.enforce();
@@ -90,6 +110,9 @@ public final class SocketRateLimiter {
 			return true;
 		}
 		connectsOverLimit.increment();
+		if (offenders != null) {
+			offenders.record(address, AbuseOffenders.Breach.CONNECT);
+		}
 		log.warn("Socket connect rate over ceiling: address={} limit={}/{}ms enforcing={}",
 			address, config.connectsPerWindow(), CONNECT_WINDOW_MS, config.enforce());
 		return !config.enforce();
@@ -115,6 +138,9 @@ public final class SocketRateLimiter {
 			return true;
 		}
 		concurrentOverLimit.increment();
+		if (offenders != null) {
+			offenders.record(address, AbuseOffenders.Breach.CONCURRENT);
+		}
 		log.warn("Concurrent sockets over ceiling: address={} live={} limit={} enforcing={}",
 			address, live, cap, config.enforce());
 		return !config.enforce();

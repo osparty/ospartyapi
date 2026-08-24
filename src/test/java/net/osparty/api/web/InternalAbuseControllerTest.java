@@ -2,7 +2,10 @@ package net.osparty.api.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import net.osparty.api.party.NodeIdentity;
 import net.osparty.api.service.AbuseBlocklist.Kind;
+import net.osparty.api.service.AbuseOffenders;
 import net.osparty.api.service.LocalAbuseBlocklist;
 import net.osparty.api.service.RateLimitConfig;
 import net.osparty.api.web.InternalAbuseController.BlockRequest;
@@ -18,7 +21,10 @@ import org.springframework.http.HttpStatus;
 class InternalAbuseControllerTest {
 	private final LocalAbuseBlocklist blocklist = new LocalAbuseBlocklist();
 	private final RateLimitConfig rateLimits = new RateLimitConfig(false, 600, 60, 200, null);
-	private final InternalAbuseController controller = new InternalAbuseController(blocklist, rateLimits);
+	private final AbuseOffenders offenders =
+		new AbuseOffenders(new NodeIdentity("test-node", true), new ObjectMapper(), null);
+	private final InternalAbuseController controller =
+		new InternalAbuseController(blocklist, rateLimits, offenders);
 
 	@Test
 	void blockThenUnblockFlowsThroughToTheBlocklist() {
@@ -57,6 +63,8 @@ class InternalAbuseControllerTest {
 		assertThat(state.blocks()).singleElement()
 			.satisfies(e -> assertThat(e.value()).isEqualTo("9.9.9.9"));
 		assertThat(state.rateLimits().enforce()).isFalse();
+		// No breaches recorded, so the offenders view is present but empty rather than absent.
+		assertThat(state.offenders()).isEmpty();
 	}
 
 	@Test

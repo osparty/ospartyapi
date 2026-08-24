@@ -494,6 +494,59 @@ final class PartyRoom {
 		}
 	}
 
+	/**
+	 * Longest chat line relayed. The game's own chatbox stops a player at 80 characters, so anything past
+	 * it was not typed by one.
+	 */
+	static final int MAX_CHAT_LENGTH = 80;
+	/** How many chat lines a member may send per {@link #CHAT_WINDOW_MS}; the rest are dropped unanswered. */
+	static final int CHAT_PER_WINDOW = 10;
+	static final long CHAT_WINDOW_MS = 10_000;
+
+	/**
+	 * A line of party chat, relayed to everyone but its sender under the name the room holds for them
+	 * rather than one the frame could claim. The text is the one thing on this channel a player types
+	 * freely, so it is the one thing here that is trimmed, capped and stripped of control characters — the
+	 * client still escapes it before it reaches a chatbox. A member is also held to a modest rate: the game
+	 * will not let a player type faster than this, so a client that does is not a player.
+	 */
+	void chat(long memberId, String text) {
+		String line = sanitizeChat(text);
+		if (line == null) {
+			return;
+		}
+		synchronized (lock) {
+			RoomMember member = members.get(memberId);
+			if (member == null || member.status == RoomMember.Status.PENDING) {
+				return;
+			}
+			if (!member.allowChat(System.currentTimeMillis(), CHAT_WINDOW_MS, CHAT_PER_WINDOW)) {
+				log.debug("Party chat over ceiling: room={} member={}", id, memberId);
+				return;
+			}
+			broadcast(Outbound.chat(memberId, member.name, line), memberId);
+		}
+	}
+
+	/** {@code text} as it will be relayed, or null when nothing of it is worth relaying. */
+	static String sanitizeChat(String text) {
+		if (text == null) {
+			return null;
+		}
+		StringBuilder kept = new StringBuilder(text.length());
+		for (int i = 0; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (!Character.isISOControl(c)) {
+				kept.append(c);
+			}
+		}
+		String line = kept.toString().trim();
+		if (line.length() > MAX_CHAT_LENGTH) {
+			line = line.substring(0, MAX_CHAT_LENGTH).trim();
+		}
+		return line.isEmpty() ? null : line;
+	}
+
 	/** Host → one member: a join prompt (FC / notice board / obelisk). Delivered only to the target. */
 	void fcRequest(long actorMemberId, long targetMemberId, String kind, String friendsChat) {
 		synchronized (lock) {

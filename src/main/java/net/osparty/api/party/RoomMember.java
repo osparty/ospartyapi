@@ -23,12 +23,27 @@ final class RoomMember {
 	volatile boolean learner;
 	volatile boolean teacher;
 	volatile boolean invited;
+	/**
+	 * The chat ceiling's fixed window: when it opened and how many lines have gone out in it. Nothing about
+	 * the player, so not the live state this class keeps out; guarded by the room lock like everything else.
+	 */
+	private long chatWindowStartedAt;
+	private int chatsInWindow;
 
 	RoomMember(long memberId, String name, long accountHash, Status status) {
 		this.memberId = memberId;
 		this.name = name;
 		this.accountHash = accountHash;
 		this.status = status;
+	}
+
+	/** Whether one more chat line fits this member's window, counting it if so. Call under the room lock. */
+	boolean allowChat(long now, long windowMs, int limit) {
+		if (now - chatWindowStartedAt >= windowMs) {
+			chatWindowStartedAt = now;
+			chatsInWindow = 0;
+		}
+		return ++chatsInWindow <= limit;
 	}
 
 	/**

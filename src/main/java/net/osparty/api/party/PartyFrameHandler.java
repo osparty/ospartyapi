@@ -165,6 +165,9 @@ public class PartyFrameHandler {
 					in.npcIndex() == null ? -1 : in.npcIndex(), in.weapon(),
 					in.hit() == null ? 0 : in.hit(), in.world() == null ? 0 : in.world()));
 				break;
+			case "chat":
+				withRoom(ctx, room -> room.chat(ctx.memberId, in.text()));
+				break;
 			case "fcRequest":
 				withRoom(ctx, room -> {
 					if (in.target() != null) {

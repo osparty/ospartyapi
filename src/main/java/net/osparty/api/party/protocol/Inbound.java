@@ -55,6 +55,7 @@ public record Inbound(
 	String newHostKey,
 	String newHostName,
 	Boolean hostStays,
+	String text,
 	JsonNode meta) {
 
 	/**

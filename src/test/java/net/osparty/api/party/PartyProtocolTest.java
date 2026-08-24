@@ -807,6 +807,56 @@ class PartyProtocolTest {
 	}
 
 	@Test
+	void chatFansOutUnderTheNameTheRoomHolds() throws Exception {
+		long memberId = hostWithAdmittedMember();
+
+		send(member, "{\"t\":\"chat\",\"text\":\"  gz all  \"}");
+		JsonNode chat = last(hostOut, "chat");
+		assertThat(chat.get("m").asLong()).isEqualTo(memberId);
+		assertThat(chat.get("name").asText()).isEqualTo("Mem");
+		assertThat(chat.get("text").asText()).isEqualTo("gz all");
+		// Not echoed: the sender shows its own line the moment it sends it.
+		assertThat(last(memberOut, "chat")).isNull();
+	}
+
+	@Test
+	void chatDropsControlCharactersBlankLinesAndAnythingPastTheChatboxLimit() throws Exception {
+		hostWithAdmittedMember();
+
+		send(member, "{\"t\":\"chat\",\"text\":\"   \"}");
+		assertThat(last(hostOut, "chat")).isNull();
+
+		send(member, "{\"t\":\"chat\",\"text\":\"a\\u0000b\\nc\"}");
+		assertThat(last(hostOut, "chat").get("text").asText()).isEqualTo("abc");
+
+		send(member, "{\"t\":\"chat\",\"text\":\"" + "x".repeat(3 * PartyRoom.MAX_CHAT_LENGTH) + "\"}");
+		assertThat(last(hostOut, "chat").get("text").asText()).hasSize(PartyRoom.MAX_CHAT_LENGTH);
+	}
+
+	@Test
+	void chatIsHeldToACeilingPerMember() throws Exception {
+		hostWithAdmittedMember();
+
+		for (int i = 0; i < PartyRoom.CHAT_PER_WINDOW + 5; i++) {
+			send(member, "{\"t\":\"chat\",\"text\":\"line " + i + "\"}");
+		}
+		assertThat(countOf(hostOut, "chat")).isEqualTo(PartyRoom.CHAT_PER_WINDOW);
+		// One member's ceiling is its own: the host still gets through.
+		send(host, "{\"t\":\"chat\",\"text\":\"still here\"}");
+		assertThat(last(memberOut, "chat").get("text").asText()).isEqualTo("still here");
+	}
+
+	@Test
+	void pendingApplicantCannotChat() throws Exception {
+		send(host, "{\"t\":\"host\",\"room\":\"r\",\"hostName\":\"Host\",\"capacity\":2}");
+		send(member, "{\"t\":\"join\",\"room\":\"r\",\"name\":\"Mem\"}"); // stays PENDING
+
+		send(member, "{\"t\":\"chat\",\"text\":\"let me in\"}");
+
+		assertThat(last(hostOut, "chat")).isNull();
+	}
+
+	@Test
 	void fcRequestReachesOnlyTheTargetAndOnlyFromTheHost() throws Exception {
 		long memberId = hostWithAdmittedMember();
 

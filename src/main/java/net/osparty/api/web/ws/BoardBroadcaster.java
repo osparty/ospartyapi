@@ -241,6 +241,9 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			case "getByHost":
 				handleGetByHost(sub, in);
 				break;
+			case "similar":
+				handleSimilar(sub, in);
+				break;
 			case "createVoiceChannel":
 				handleCreateVoiceChannel(sub, in);
 				break;
@@ -364,6 +367,54 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 	}
 
 	/** Shadowbanned, and not this viewer's own advertisement. See {@link #isOwnAdvertisement}. */
+	/** How many parties a {@code similar} lookup answers with. Enough to choose from, few enough to read. */
+	private static final int SIMILAR_LIMIT = 3;
+
+	/**
+	 * Parties already running what this client is about to advertise, so its user can be asked whether
+	 * they would rather join one than split the pool. Answered from the board this node already holds,
+	 * because the caller cannot answer it themselves: a client's own board is scoped to whatever activity
+	 * they were last browsing, which is rarely the one they are creating for.
+	 *
+	 * <p>Deliberately a suggestion, not a gate. It excludes what could not be joined anyway -- full,
+	 * private, shadowbanned, the caller's own -- and leaves every other judgement to the user.
+	 */
+	private void handleSimilar(Subscriber sub, Inbound in) {
+		String activity = in.activity();
+		if (activity == null || activity.isBlank()) {
+			send(sub, Outbound.similar(version.get(), List.of()));
+			return;
+		}
+		boolean hardMode = Boolean.TRUE.equals(in.hardMode());
+		Board current = board;
+		List<Advertisement> candidates = current == null ? List.of() : current.visible;
+
+		List<Advertisement> matches = new java.util.ArrayList<>();
+		for (Advertisement ad : candidates) {
+			if (!activity.equals(ad.getActivity()) || ad.isHardMode() != hardMode) {
+				continue;
+			}
+			if (ad.isPrivateAd() || isFull(ad) || hiddenFromViewer(sub, ad) || isOwnAdvertisement(sub, ad)) {
+				continue;
+			}
+			matches.add(ad);
+		}
+		// Closest to full first: the party most likely to actually run is the one worth joining instead.
+		matches.sort(java.util.Comparator
+			.comparingInt((Advertisement ad) -> ad.getCapacity() - ad.getSize())
+			.thenComparing(java.util.Comparator.comparingLong(Advertisement::getCreatedAt).reversed()));
+		if (matches.size() > SIMILAR_LIMIT) {
+			matches = matches.subList(0, SIMILAR_LIMIT);
+		}
+		log.info("WS similar: session={} activity={} hardMode={} matches={}",
+			sub.session.id(), activity, hardMode, matches.size());
+		send(sub, Outbound.similar(version.get(), matches));
+	}
+
+	private static boolean isFull(Advertisement ad) {
+		return ad.getCapacity() > 0 && ad.getSize() >= ad.getCapacity();
+	}
+
 	private boolean hiddenFromViewer(Subscriber sub, Advertisement ad) {
 		return ad != null && bans.isHidden(ad) && !isOwnAdvertisement(sub, ad);
 	}
@@ -2313,6 +2364,8 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		String hostAccountType,
 		/** Sent with {@code subscribe}: this client can read gzipped binary frames. Absent means it cannot. */
 		Boolean compress,
+		/** Sent with {@code similar}: whether the party being created is the activity's hard mode. */
+		Boolean hardMode,
 		/**
 		 * Sent with {@code subscribe} by a client that still holds a board: the revision it last applied.
 		 * Answered with the changes since, or with a whole board when it has been away too long.
@@ -2380,6 +2433,10 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 
 		static Outbound byCode(long version, String code, Advertisement ad) {
 			return new Outbound("byCode", version, null, ad, code, null, null, null, null, null, null, null, null, null);
+		}
+
+		static Outbound similar(long version, List<Advertisement> ads) {
+			return new Outbound("similar", version, ads, null, null, null, null, null, null, null, null, null, null, null);
 		}
 
 		static Outbound byHost(long version, String host, Advertisement ad) {

@@ -51,7 +51,6 @@ final class RoomMember {
 	 * a fact about the connection, and a member deliberately knows nothing about connections.
 	 */
 	Outbound.RosterEntry toRosterEntry(boolean offline, String playerId) {
-		return new Outbound.RosterEntry(memberId, name, accountHash, playerId, status.name(), role, learner,
-			teacher, offline);
+		return new Outbound.RosterEntry(memberId, name, playerId, status.name(), role, learner, teacher, offline);
 	}
 }

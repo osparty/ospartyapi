@@ -233,13 +233,13 @@ public record Outbound(
 	 * before this existed.
 	 *
 	 * <p>{@code playerId} is the public name for the account behind this member: stable across a rename, and
-	 * safe to show to anyone. It is what {@code accountHash} should have been on this frame all along --
-	 * the hash is the thing a client asserts to claim an identity, so putting it on a frame sent to other
-	 * people hands out the one input needed to impersonate them. Both ride the roster while clients that
-	 * only understand the hash are still connecting; the hash comes off once they are not.
+	 * safe to show to anyone. It is the only identity this frame carries. The account hash used to ride
+	 * beside it, and came off once every client read the id instead -- the hash is the thing a client asserts
+	 * to claim an identity, so putting it on a frame sent to other people handed out the one input needed to
+	 * impersonate them.
 	 */
 	@JsonInclude(JsonInclude.Include.NON_NULL)
-	public record RosterEntry(@JsonProperty("m") long memberId, String name, long accountHash, String playerId,
+	public record RosterEntry(@JsonProperty("m") long memberId, String name, String playerId,
 		String status, String role, boolean learner, boolean teacher, boolean offline) {
 	}
 

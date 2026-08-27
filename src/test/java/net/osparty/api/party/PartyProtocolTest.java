@@ -348,7 +348,9 @@ class PartyProtocolTest {
 
 		JsonNode roster = last(hostOut, "roster");
 		assertThat(nameOf(roster, memberId)).isEqualTo("Mem");
-		assertThat(accountHashOf(roster, memberId)).isEqualTo(222);
+		assertThat(playerIdOf(roster, memberId)).isEqualTo(PLAYER_IDS.of(222));
+		// The id is the only identity a roster carries: the hash behind it never reaches another member.
+		assertThat(entryOf(roster, memberId).has("accountHash")).isFalse();
 	}
 
 	@Test
@@ -1231,13 +1233,18 @@ class PartyProtocolTest {
 		return null;
 	}
 
-	private static long accountHashOf(JsonNode roster, long memberId) {
+	private static String playerIdOf(JsonNode roster, long memberId) {
+		JsonNode entry = entryOf(roster, memberId);
+		return entry == null || !entry.hasNonNull("playerId") ? null : entry.get("playerId").asText();
+	}
+
+	private static JsonNode entryOf(JsonNode roster, long memberId) {
 		for (JsonNode m : roster.get("members")) {
 			if (m.get("m").asLong() == memberId) {
-				return m.get("accountHash").asLong();
+				return m;
 			}
 		}
-		return 0;
+		return null;
 	}
 
 	private static String statusOf(JsonNode roster, long memberId) {

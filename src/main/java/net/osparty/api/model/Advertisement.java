@@ -1,6 +1,7 @@
 package net.osparty.api.model;
 
 import com.fasterxml.jackson.annotation.JsonGetter;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import java.util.List;
 import lombok.Data;
@@ -27,8 +28,20 @@ public class Advertisement {
 	 * its own rather than read back from {@code members.get(0)}: a host transfer rewrites
 	 * {@code host} without touching the member list, so member zero goes stale the moment a party
 	 * changes hands.
+	 *
+	 * <p>Server-side only. It is zeroed on every copy that leaves the board (see
+	 * {@code BoardBroadcaster#withoutServerOnlyFields}), and a zero is not written at all, so no client ever
+	 * reads another player's hash off an ad; {@link #hostPlayerId} is what they get instead.
 	 */
+	@JsonInclude(JsonInclude.Include.NON_DEFAULT)
 	private long hostAccountHash;
+	/**
+	 * The host's public id, the wire-side stand-in for {@link #hostAccountHash}. Stamped on outbound copies by
+	 * {@link net.osparty.api.service.PlayerIdService#enrichAds}, never on the stored ad -- same as a member's
+	 * {@code playerId}, and for the same reason it travels separately from the member list.
+	 */
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	private String hostPlayerId;
 	private String description;
 	private int size;
 	private int capacity;
@@ -111,6 +124,7 @@ public class Advertisement {
 		c.activity = src.activity;
 		c.host = src.host;
 		c.hostAccountHash = src.hostAccountHash;
+		c.hostPlayerId = src.hostPlayerId;
 		c.description = src.description;
 		c.size = src.size;
 		c.capacity = src.capacity;

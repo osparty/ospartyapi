@@ -72,6 +72,10 @@ public class PartyManager {
 		});
 	}
 
+	public net.osparty.api.service.PlayerIdService playerIds() {
+		return playerIds;
+	}
+
 	/**
 	 * Another node claimed a room. If we were still serving it, we have lost it — drain now rather than
 	 * waiting for the next renewal to fail, which is up to a full heartbeat interval of members sending

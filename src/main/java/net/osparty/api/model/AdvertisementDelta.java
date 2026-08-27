@@ -12,13 +12,17 @@ public record AdvertisementDelta(
 	String host,
 	/**
 	 * Travels with {@code host}, and for the same reason a whole advertisement carries it: a transfer
-	 * rewrites the host without touching the member list, so a client that infers the hash from member
-	 * zero gets the outgoing host. Absent unless the hash actually changed.
+	 * rewrites the host without touching the member list, so a client that infers the id from member
+	 * zero gets the outgoing host. Absent unless the id actually changed.
 	 */
-	Long hostAccountHash,
-	/** Travels with {@code host} for the same reason as the hash: the badge belongs to whoever runs the ad. */
+	String hostPlayerId,
+	/** Travels with {@code host} for the same reason as the id: the badge belongs to whoever runs the ad. */
 	String hostAccountType,
 	Integer size,
+	/**
+	 * Always the {@linkplain Member#publicView public view}: a delta is a wire object and nothing else, so
+	 * the account hashes come off here rather than at a later boundary that would have to know to look.
+	 */
 	List<Member> members,
 	String world,
 	String layout,
@@ -62,12 +66,13 @@ public record AdvertisementDelta(
 
 	public static AdvertisementDelta diff(Advertisement prev, Advertisement cur) {
 		String host = Objects.equals(prev.getHost(), cur.getHost()) ? null : cur.getHost();
-		Long hostAccountHash =
-			prev.getHostAccountHash() != cur.getHostAccountHash() ? cur.getHostAccountHash() : null;
+		String hostPlayerId =
+			Objects.equals(prev.getHostPlayerId(), cur.getHostPlayerId()) ? null : cur.getHostPlayerId();
 		String hostAccountType = Objects.equals(prev.getHostAccountType(), cur.getHostAccountType())
 			? null : cur.getHostAccountType();
 		Integer size = prev.getSize() != cur.getSize() ? cur.getSize() : null;
-		List<Member> members = Objects.equals(prev.getMembers(), cur.getMembers()) ? null : cur.getMembers();
+		List<Member> members =
+			Objects.equals(prev.getMembers(), cur.getMembers()) ? null : Member.publicView(cur.getMembers());
 		String world = Objects.equals(prev.getWorld(), cur.getWorld()) ? null : cur.getWorld();
 		String layout = Objects.equals(prev.getLayout(), cur.getLayout()) ? null : cur.getLayout();
 		List<String> neededRoles =
@@ -92,7 +97,7 @@ public record AdvertisementDelta(
 		String node = Objects.equals(prev.getNode(), cur.getNode()) ? null : cur.getNode();
 		Long createdAt = prev.getCreatedAt() == cur.getCreatedAt() ? null : cur.getCreatedAt();
 
-		if (host == null && hostAccountHash == null && hostAccountType == null
+		if (host == null && hostPlayerId == null && hostAccountType == null
 			&& size == null && members == null && world == null
 			&& layout == null && neededRoles == null
 			&& description == null && capacity == null && lootRule == null && ironmanOnly == null && privateAd == null
@@ -101,7 +106,7 @@ public record AdvertisementDelta(
 			&& node == null && createdAt == null) {
 			return null;
 		}
-		return new AdvertisementDelta(cur.getId(), cur.getActivity(), host, hostAccountHash, hostAccountType,
+		return new AdvertisementDelta(cur.getId(), cur.getActivity(), host, hostPlayerId, hostAccountType,
 			size, members, world, layout, neededRoles, description,
 			capacity, lootRule, ironmanOnly, privateAd, minKillCount, minHardModeKillCount, invocation, hardMode,
 			coxScale, requiredRoles, hostRole, learner, teacher, node, createdAt);

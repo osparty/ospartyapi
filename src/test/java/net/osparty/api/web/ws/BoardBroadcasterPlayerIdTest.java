@@ -32,11 +32,13 @@ import org.junit.jupiter.api.Test;
 class BoardBroadcasterPlayerIdTest {
 	private final ObjectMapper mapper = new ObjectMapper();
 	private PlayerIdService playerIds;
+	private FakeAdvertisementRepository repo;
 	private BoardBroadcaster board;
 
 	@BeforeEach
 	void setUp() {
 		playerIds = new PlayerIdService("test-salt");
+		repo = new FakeAdvertisementRepository();
 		SimpleMeterRegistry meters = new SimpleMeterRegistry();
 		// Unlike identify/couplingConfirm/listDevices/revokeDevice in the other BoardBroadcaster test
 		// files, handleHost and subscribe both run badge enrichment for real -- so it needs an instance
@@ -50,7 +52,7 @@ class BoardBroadcasterPlayerIdTest {
 		// isHidden reads an in-memory snapshot that starts empty; nothing here ever touches the repository.
 		net.osparty.api.service.BanService bans =
 			new net.osparty.api.service.BanService(null, meters);
-		board = new BoardBroadcaster(new FakeAdvertisementRepository(), mapper,
+		board = new BoardBroadcaster(repo, mapper,
 			new DisabledVoiceChannelService(),
 			null, badges, // DiscordLinkService: unreachable from host/subscribe
 			new LocalPresenceRegistry(),
@@ -81,9 +83,66 @@ class BoardBroadcasterPlayerIdTest {
 		board.onMessage(host.id(), "{\"type\":\"host\",\"request\":{"
 			+ "\"host\":\"Alice\",\"hostAccountHash\":4242,\"activity\":\"cox\",\"capacity\":5}}");
 
-		JsonNode member = last(host, "hosted").path("ad").path("members").get(0);
-		assertThat(member.path("accountHash").asLong()).isEqualTo(4242L);
+		JsonNode ad = last(host, "hosted").path("ad");
+		JsonNode member = ad.path("members").get(0);
 		assertThat(member.path("playerId").asText()).isEqualTo(playerIds.of(4242L));
+		assertThat(ad.path("hostPlayerId").asText()).isEqualTo(playerIds.of(4242L));
+		// Not even to the host itself: an ad on the wire carries nobody's account hash.
+		assertThat(member.has("accountHash")).isFalse();
+		assertThat(ad.has("hostAccountHash")).isFalse();
+	}
+
+	/**
+	 * A host describes its party by public id, because that is all it ever learns about the others. The
+	 * server turns each id back into the hash it recorded when that account joined a room, so badges and voice
+	 * access keep working -- and what goes back out is still only the id.
+	 */
+	@Test
+	void aMemberReportedByIdIsResolvedToItsHashServerSideAndLeavesAsAnIdAgain() throws Exception {
+		CollectingSession host = new CollectingSession("host");
+		board.onOpen(host, "1.2.3.4");
+		board.onMessage(host.id(), "{\"type\":\"host\",\"request\":{"
+			+ "\"host\":\"Alice\",\"hostAccountHash\":4242,\"activity\":\"cox\",\"capacity\":5}}");
+		String id = last(host, "hosted").path("ad").path("id").asText();
+		// Bob's live-party join is what taught the server his id; the board only ever hears the id back.
+		playerIds.remember(222L);
+
+		board.onMessage(host.id(), "{\"type\":\"update\",\"id\":\"" + id + "\",\"patch\":{\"members\":["
+			+ "{\"name\":\"Alice\",\"playerId\":\"" + playerIds.of(4242L) + "\"},"
+			+ "{\"name\":\"Bob\",\"playerId\":\"" + playerIds.of(222L) + "\"}]}}");
+
+		List<net.osparty.api.model.Member> stored = repo.findById(id).orElseThrow().getMembers();
+		assertThat(stored).hasSize(2);
+		assertThat(stored.get(0).getAccountHash()).isEqualTo(4242L);
+		assertThat(stored.get(1).getAccountHash()).isEqualTo(222L);
+
+		CollectingSession watcher = new CollectingSession("watcher");
+		board.onOpen(watcher, "5.6.7.8");
+		board.onMessage(watcher.id(), "{\"type\":\"subscribe\"}");
+		JsonNode bob = last(watcher, "snapshot").path("ads").get(0).path("members").get(1);
+		assertThat(bob.path("playerId").asText()).isEqualTo(playerIds.of(222L));
+		assertThat(bob.has("accountHash")).isFalse();
+	}
+
+	/** An id the server has never seen still rides the board as itself; nothing is attached to it. */
+	@Test
+	void anUnknownIdIsKeptOnTheMemberRatherThanDropped() throws Exception {
+		CollectingSession host = new CollectingSession("host");
+		board.onOpen(host, "1.2.3.4");
+		board.onMessage(host.id(), "{\"type\":\"host\",\"request\":{"
+			+ "\"host\":\"Alice\",\"hostAccountHash\":4242,\"activity\":\"cox\",\"capacity\":5}}");
+		String id = last(host, "hosted").path("ad").path("id").asText();
+
+		board.onMessage(host.id(), "{\"type\":\"update\",\"id\":\"" + id + "\",\"patch\":{\"members\":["
+			+ "{\"name\":\"Alice\",\"playerId\":\"" + playerIds.of(4242L) + "\"},"
+			+ "{\"name\":\"Bob\",\"playerId\":\"NEVR-SEEN-0000\"}]}}");
+
+		CollectingSession watcher = new CollectingSession("watcher");
+		board.onOpen(watcher, "5.6.7.8");
+		board.onMessage(watcher.id(), "{\"type\":\"subscribe\"}");
+		JsonNode bob = last(watcher, "snapshot").path("ads").get(0).path("members").get(1);
+		assertThat(bob.path("playerId").asText()).isEqualTo("NEVR-SEEN-0000");
+		assertThat(bob.has("accountHash")).isFalse();
 	}
 
 	@Test
@@ -101,6 +160,9 @@ class BoardBroadcasterPlayerIdTest {
 		assertThat(ads).hasSize(1);
 		assertThat(ads.get(0).path("members").get(0).path("playerId").asText())
 			.isEqualTo(playerIds.of(4242L));
+		assertThat(ads.get(0).path("hostPlayerId").asText()).isEqualTo(playerIds.of(4242L));
+		assertThat(ads.get(0).path("members").get(0).has("accountHash")).isFalse();
+		assertThat(ads.get(0).has("hostAccountHash")).isFalse();
 	}
 
 	private void send(CollectingSession session, String json) throws Exception {

@@ -242,6 +242,7 @@ public class PartyFrameHandler {
 		if (in.name() != null) {
 			ctx.name = in.name();
 		}
+		manager.playerIds().remember(ctx.accountHash);
 		// A joiner only knows its own name once it is in-game, which is usually after it was seated, so a
 		// later hello has to reach the roster too (see PartyRoom.identify).
 		withRoom(ctx, room -> room.identify(ctx.memberId, ctx.name, ctx.accountHash));
@@ -282,6 +283,7 @@ public class PartyFrameHandler {
 		ensureMemberId(ctx);
 		String name = in.hostName() != null ? in.hostName() : ctx.name;
 		long accountHash = identityOf(ctx, in);
+		manager.playerIds().remember(accountHash);
 		ctx.roomId = in.room();
 		// The room answers with the seat it actually put us in: a host returning to a room that outlived its
 		// connection takes its own back, and this connection has to speak for that member from here on.
@@ -330,10 +332,12 @@ public class PartyFrameHandler {
 			log.info("Party join claimed a seat we have no grant for: session={} room={} name={}",
 				ctx.session.id(), in.room(), name);
 		}
+		long accountHash = identityOf(ctx, in);
+		manager.playerIds().remember(accountHash);
 		// As with hosting: a member the room was still holding a seat for is seated back under its own id.
 		ctx.memberId = room.seatApplicant(ctx.memberId, ctx.session,
 			name,
-			identityOf(ctx, in),
+			accountHash,
 			in.role(), Boolean.TRUE.equals(in.learner()), Boolean.TRUE.equals(in.teacher()),
 			granted);
 		log.info("Party join: session={} room={} member={}", ctx.session.id(), in.room(), ctx.memberId);

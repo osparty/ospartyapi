@@ -1,0 +1,14 @@
+databaseChangeLog:
+  # The reporter's own words about what is wrong with the advertisement. Optional, and
+  # self-asserted like every other reporter column: a lead for the moderator, never evidence.
+  # The 500-character cap is enforced at ingress so an oversized value is truncated rather
+  # than failing the insert and losing the report.
+  - changeSet:
+      id: 007-1-add-reporter-description
+      author: osparty
+      changes:
+        - sql:
+            sql: ALTER TABLE ad_report ADD COLUMN reporter_description VARCHAR(500)
+      rollback:
+        - sql:
+            sql: ALTER TABLE ad_report DROP COLUMN reporter_description

@@ -1605,8 +1605,6 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			return;
 		}
 		String clientIp = sub.clientIp;
-		if (false) {
-		}
 		if (!rateLimiter.withinIpBudget(clientIp)) {
 			reportSuppressed("ip-cap");
 			return;
@@ -1614,6 +1612,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		sub.reportedAdIds.add(id);
 		reportsReceived.increment();
 
+		String reporterDescription = sanitizeReportDescription(in.description());
 		String normalizedHost = normalizeName(ad.getHost());
 		String fingerprint = sub.accountHash != null ? "a:" + sub.accountHash
 			: (sub.name != null ? "n:" + sub.name : "s:" + sub.session.id());
@@ -1622,7 +1621,8 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 
 		long reportId;
 		try {
-			reportId = reports.insert(buildReport(sub, ad, normalizedHost, rateLimiter.hash(clientIp)));
+			reportId = reports.insert(buildReport(sub, ad, normalizedHost, rateLimiter.hash(clientIp),
+				reporterDescription));
 		}
 		catch (Exception e) {
 			log.warn("Failed to record report for party {}: {}", id, e.toString());
@@ -1639,15 +1639,40 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		adReports.publish(new net.osparty.api.service.AdReportService.ReviewRequest(
 				reportId, ad.getHost(), ad.getHostAccountHash(), ad.getActivity(),
 				ad.getDescription(), ad.getWorld(), ad.getCapacity(), ad.getSize(),
-				ad.getInviteCode(), sub.name, decision.distinctReporters()))
+				ad.getInviteCode(), sub.name, reporterDescription, decision.distinctReporters()))
 			.ifPresent(posted -> {
 				reports.markNotified(reportId, posted.channelId(), posted.messageId());
 				reportsNotified.increment();
 			});
 	}
 
+	private static final int REPORT_DESCRIPTION_MAX = 500;
+
+	/**
+	 * The reporter's free text, made storable: control characters other than newlines stripped (they
+	 * mean nothing in a review card and are how log and terminal escape injection travels), trimmed,
+	 * truncated to the column's width so an oversized value cannot fail the insert and cost the
+	 * report, and folded to null when nothing remains.
+	 */
+	static String sanitizeReportDescription(String description) {
+		if (description == null) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder(description.length());
+		for (int i = 0; i < description.length(); i++) {
+			char c = description.charAt(i);
+			sb.append(c == '\n' || !Character.isISOControl(c) ? c : ' ');
+		}
+		String cleaned = sb.toString().trim();
+		if (cleaned.isEmpty()) {
+			return null;
+		}
+		return cleaned.length() <= REPORT_DESCRIPTION_MAX ? cleaned
+			: cleaned.substring(0, REPORT_DESCRIPTION_MAX);
+	}
+
 	private net.osparty.api.model.AdReport buildReport(Subscriber sub, Advertisement ad,
-		String normalizedHost, String ipHash) {
+		String normalizedHost, String ipHash, String reporterDescription) {
 		net.osparty.api.model.AdReport report = new net.osparty.api.model.AdReport();
 		report.setPartyId(ad.getId());
 		report.setHostName(normalizedHost == null ? "" : normalizedHost);
@@ -1664,6 +1689,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		report.setReporterAccountHash(sub.accountHash);
 		report.setReporterSessionId(sub.session.id());
 		report.setReporterIpHash(ipHash);
+		report.setReporterDescription(reporterDescription);
 		return report;
 	}
 
@@ -2390,6 +2416,12 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		String deviceId,
 		/** Sent with {@code renameDevice}: the new label. */
 		String label,
+		/**
+		 * Sent with {@code report}: the reporter's free-text account of what is wrong. Optional, and
+		 * sanitized server-side ({@link #sanitizeReportDescription}) because the client cannot be
+		 * trusted to have done so.
+		 */
+		String description,
 		/**
 		 * Sent with {@code discordRecoveryPoll}: the secret handed back by {@code startDiscordRecovery}.
 		 * Held by the client rather than the session so a reconnect mid-flow does not lose an authorisation

@@ -13,3 +13,5 @@ databaseChangeLog:
       file: db/changelog/changes/005-account-credential.yaml
   - include:
       file: db/changelog/changes/006-account-recovery.yaml
+  - include:
+      file: db/changelog/changes/007-report-description.yaml

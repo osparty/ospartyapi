@@ -54,12 +54,13 @@ public class InternalReportController {
 
 	/** One row of the review queue: enough to decide, without the reporter internals. */
 	public record PendingReport(long id, Instant createdAt, String host, long hostAccountHash,
-		String activity, String description, String world, String status) {
+		String activity, String description, String reporterDescription, String world, String status) {
 		static PendingReport of(AdReport report) {
 			return new PendingReport(report.getId(), report.getCreatedAt(),
 				report.getHostNameRaw() != null ? report.getHostNameRaw() : report.getHostName(),
 				report.getHostAccountHash() == null ? 0 : report.getHostAccountHash(),
-				report.getActivity(), report.getDescription(), report.getWorld(), report.getStatus());
+				report.getActivity(), report.getDescription(), report.getReporterDescription(),
+				report.getWorld(), report.getStatus());
 		}
 	}
 }

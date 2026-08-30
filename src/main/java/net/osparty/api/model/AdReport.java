@@ -44,6 +44,8 @@ public class AdReport {
 	private String reporterSessionId;
 	/** sha256(ip + pepper). Raw addresses are never persisted. */
 	private String reporterIpHash;
+	/** The reporter's own words about what is wrong. Optional; sanitized and truncated at ingress. */
+	private String reporterDescription;
 
 	private String status = STATUS_PENDING;
 	private Instant reviewedAt;

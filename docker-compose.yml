@@ -49,6 +49,9 @@ services:
       DISCORD_CLIENT_ID: "${DISCORD_CLIENT_ID:-}"
       DISCORD_CLIENT_SECRET: "${DISCORD_CLIENT_SECRET:-}"
       DISCORD_REDIRECT_URI: "${DISCORD_REDIRECT_URI:-}"
+      # Credential minting (enrol, coupling, code redemption, Discord recovery). Defaults off, same as
+      # application.yml — set to true for local testing of the sign-in/setup flows.
+      APP_AUTH_ENROLMENT_ENABLED: "${APP_AUTH_ENROLMENT_ENABLED:-false}"
       # Frame-level tracing, for working out what a client of another version is actually sending. INFO
       # already reports every seat, resync and lookup; DEBUG adds each inbound frame and each relay round,
       # naming the members in it. Left at INFO because the live party's frames are the hottest thing here.

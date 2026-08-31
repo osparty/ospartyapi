@@ -241,6 +241,9 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			case "getByHost":
 				handleGetByHost(sub, in);
 				break;
+			case "similar":
+				handleSimilar(sub, in);
+				break;
 			case "createVoiceChannel":
 				handleCreateVoiceChannel(sub, in);
 				break;
@@ -364,6 +367,54 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 	}
 
 	/** Shadowbanned, and not this viewer's own advertisement. See {@link #isOwnAdvertisement}. */
+	/** How many parties a {@code similar} lookup answers with. Enough to choose from, few enough to read. */
+	private static final int SIMILAR_LIMIT = 3;
+
+	/**
+	 * Parties already running what this client is about to advertise, so its user can be asked whether
+	 * they would rather join one than split the pool. Answered from the board this node already holds,
+	 * because the caller cannot answer it themselves: a client's own board is scoped to whatever activity
+	 * they were last browsing, which is rarely the one they are creating for.
+	 *
+	 * <p>Deliberately a suggestion, not a gate. It excludes what could not be joined anyway -- full,
+	 * private, shadowbanned, the caller's own -- and leaves every other judgement to the user.
+	 */
+	private void handleSimilar(Subscriber sub, Inbound in) {
+		String activity = in.activity();
+		if (activity == null || activity.isBlank()) {
+			send(sub, Outbound.similar(version.get(), List.of()));
+			return;
+		}
+		boolean hardMode = Boolean.TRUE.equals(in.hardMode());
+		Board current = board;
+		List<Advertisement> candidates = current == null ? List.of() : current.visible;
+
+		List<Advertisement> matches = new java.util.ArrayList<>();
+		for (Advertisement ad : candidates) {
+			if (!activity.equals(ad.getActivity()) || ad.isHardMode() != hardMode) {
+				continue;
+			}
+			if (ad.isPrivateAd() || isFull(ad) || hiddenFromViewer(sub, ad) || isOwnAdvertisement(sub, ad)) {
+				continue;
+			}
+			matches.add(ad);
+		}
+		// Closest to full first: the party most likely to actually run is the one worth joining instead.
+		matches.sort(java.util.Comparator
+			.comparingInt((Advertisement ad) -> ad.getCapacity() - ad.getSize())
+			.thenComparing(java.util.Comparator.comparingLong(Advertisement::getCreatedAt).reversed()));
+		if (matches.size() > SIMILAR_LIMIT) {
+			matches = matches.subList(0, SIMILAR_LIMIT);
+		}
+		log.info("WS similar: session={} activity={} hardMode={} matches={}",
+			sub.session.id(), activity, hardMode, matches.size());
+		send(sub, Outbound.similar(version.get(), matches));
+	}
+
+	private static boolean isFull(Advertisement ad) {
+		return ad.getCapacity() > 0 && ad.getSize() >= ad.getCapacity();
+	}
+
 	private boolean hiddenFromViewer(Subscriber sub, Advertisement ad) {
 		return ad != null && bans.isHidden(ad) && !isOwnAdvertisement(sub, ad);
 	}
@@ -389,14 +440,24 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 
 	/**
 	 * Drop the fields the board must never put on the wire, always on a fresh copy so the stored ad keeps
-	 * them for server-side use (voice rename/delete). Today that is the party's Discord voice channel:
-	 * {@code discordChannelId}/{@code discordInviteUrl} are server-only here -- the plugin learns its voice
-	 * URL from the live party's own state (the host pushes it with {@code setDiscord}), never from a board
-	 * ad -- so broadcasting them only hands a private channel to every non-member watching the board.
+	 * them for server-side use. Two kinds of thing are server-only here:
+	 *
+	 * <ul>
+	 * <li>The party's Discord voice channel. {@code discordChannelId}/{@code discordInviteUrl} drive voice
+	 * rename/delete; the plugin learns its voice URL from the live party's own state (the host pushes it with
+	 * {@code setDiscord}), never from a board ad, so broadcasting them only handed a private channel to every
+	 * non-member watching the board.</li>
+	 * <li>Everybody's account hash: the host's ({@code hostAccountHash}) and each member's. They key badges,
+	 * voice access and bans on the server, and they are what a client asserts to claim an identity -- so
+	 * broadcasting them handed every board reader the one input needed to impersonate anyone listed. The
+	 * public {@code playerId}s stamped by {@link net.osparty.api.service.PlayerIdService#enrichAds} are what a
+	 * client gets instead.</li>
+	 * </ul>
 	 *
 	 * <p>Applied at the enrichment step, which is the one transform every board-bound ad passes through:
 	 * single-ad frames via {@link #enriched}, the per-subscriber snapshot via {@link #sendSnapshot}, and the
-	 * shared board and deltas via {@link BoardReconciler}, which calls this at the same point.
+	 * shared board via {@link #publishBoard}. Deltas are built as their public view from the start
+	 * ({@link AdvertisementDelta#diff}), so they need no projection here.
 	 */
 	static List<Advertisement> withoutServerOnlyFields(List<Advertisement> ads) {
 		List<Advertisement> out = new java.util.ArrayList<>(ads.size());
@@ -413,6 +474,8 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		Advertisement copy = Advertisement.copyOf(ad);
 		copy.setDiscordChannelId(null);
 		copy.setDiscordInviteUrl(null);
+		copy.setHostAccountHash(0);
+		copy.setMembers(net.osparty.api.model.Member.publicView(copy.getMembers()));
 		return copy;
 	}
 
@@ -425,7 +488,12 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		if (!authorizeWrite(sub, id, in.key())) {
 			return;
 		}
-		Optional<Advertisement> updated = store.update(id, in.patch() == null ? TTL_TOUCH : in.patch());
+		AdvertisementUpdate patch = in.patch();
+		if (patch != null && patch.getMembers() != null) {
+			// The host can only name the other members by public id; the store keys on the hash behind it.
+			patch.setMembers(playerIds.resolveMembers(patch.getMembers()));
+		}
+		Optional<Advertisement> updated = store.update(id, patch == null ? TTL_TOUCH : patch);
 		if (updated.isEmpty()) {
 			sendError(sub, id, "gone");
 			unbind(sub.session.id());
@@ -433,12 +501,8 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		}
 		// Only a real edit is announced. A bare heartbeat changes nothing anyone can see, and at one per
 		// hosted ad per interval it would put more traffic on the bus than the sweep it exists to replace.
-		if (in.patch() != null) {
+		if (patch != null) {
 			changes.publish(id, updated.get().getSeq());
-		}
-		// Only a real edit is announced. A bare heartbeat changes nothing anyone can see, and at one per
-		// hosted ad per interval it would put more traffic on the bus than the sweep it exists to replace.
-		if (in.patch() != null) {
 		}
 	}
 
@@ -744,9 +808,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			sendError(sub, id, "no channel");
 			return;
 		}
-		boolean inParty = ad.getMembers() != null && ad.getMembers().stream()
-			.anyMatch(m -> m.getAccountHash() == in.accountHash());
-		if (!inParty) {
+		if (memberByAccount(ad, in.accountHash()) == null) {
 			sendError(sub, id, "not in party");
 			return;
 		}
@@ -1543,8 +1605,6 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 			return;
 		}
 		String clientIp = sub.clientIp;
-		if (false) {
-		}
 		if (!rateLimiter.withinIpBudget(clientIp)) {
 			reportSuppressed("ip-cap");
 			return;
@@ -1552,6 +1612,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		sub.reportedAdIds.add(id);
 		reportsReceived.increment();
 
+		String reporterDescription = sanitizeReportDescription(in.description());
 		String normalizedHost = normalizeName(ad.getHost());
 		String fingerprint = sub.accountHash != null ? "a:" + sub.accountHash
 			: (sub.name != null ? "n:" + sub.name : "s:" + sub.session.id());
@@ -1560,7 +1621,8 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 
 		long reportId;
 		try {
-			reportId = reports.insert(buildReport(sub, ad, normalizedHost, rateLimiter.hash(clientIp)));
+			reportId = reports.insert(buildReport(sub, ad, normalizedHost, rateLimiter.hash(clientIp),
+				reporterDescription));
 		}
 		catch (Exception e) {
 			log.warn("Failed to record report for party {}: {}", id, e.toString());
@@ -1577,15 +1639,40 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		adReports.publish(new net.osparty.api.service.AdReportService.ReviewRequest(
 				reportId, ad.getHost(), ad.getHostAccountHash(), ad.getActivity(),
 				ad.getDescription(), ad.getWorld(), ad.getCapacity(), ad.getSize(),
-				ad.getInviteCode(), sub.name, decision.distinctReporters()))
+				ad.getInviteCode(), sub.name, reporterDescription, decision.distinctReporters()))
 			.ifPresent(posted -> {
 				reports.markNotified(reportId, posted.channelId(), posted.messageId());
 				reportsNotified.increment();
 			});
 	}
 
+	private static final int REPORT_DESCRIPTION_MAX = 500;
+
+	/**
+	 * The reporter's free text, made storable: control characters other than newlines stripped (they
+	 * mean nothing in a review card and are how log and terminal escape injection travels), trimmed,
+	 * truncated to the column's width so an oversized value cannot fail the insert and cost the
+	 * report, and folded to null when nothing remains.
+	 */
+	static String sanitizeReportDescription(String description) {
+		if (description == null) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder(description.length());
+		for (int i = 0; i < description.length(); i++) {
+			char c = description.charAt(i);
+			sb.append(c == '\n' || !Character.isISOControl(c) ? c : ' ');
+		}
+		String cleaned = sb.toString().trim();
+		if (cleaned.isEmpty()) {
+			return null;
+		}
+		return cleaned.length() <= REPORT_DESCRIPTION_MAX ? cleaned
+			: cleaned.substring(0, REPORT_DESCRIPTION_MAX);
+	}
+
 	private net.osparty.api.model.AdReport buildReport(Subscriber sub, Advertisement ad,
-		String normalizedHost, String ipHash) {
+		String normalizedHost, String ipHash, String reporterDescription) {
 		net.osparty.api.model.AdReport report = new net.osparty.api.model.AdReport();
 		report.setPartyId(ad.getId());
 		report.setHostName(normalizedHost == null ? "" : normalizedHost);
@@ -1602,6 +1689,7 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		report.setReporterAccountHash(sub.accountHash);
 		report.setReporterSessionId(sub.session.id());
 		report.setReporterIpHash(ipHash);
+		report.setReporterDescription(reporterDescription);
 		return report;
 	}
 
@@ -1635,8 +1723,8 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		return true;
 	}
 
-	/** Whether the invite sender is the party host or an admitted member (by name or accountHash). */
-	private static boolean senderInAdvertisement(Advertisement ad, Inbound in) {
+	/** Whether the invite sender is the party host or an admitted member (by name or account). */
+	private boolean senderInAdvertisement(Advertisement ad, Inbound in) {
 		String senderName = normalizeName(in.name());
 		if (senderName != null && senderName.equals(normalizeName(ad.getHost()))) {
 			return true;
@@ -1644,13 +1732,31 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		if (ad.getMembers() == null) {
 			return false;
 		}
-		if (in.accountHash() != null && in.accountHash() != 0) {
-			long hash = in.accountHash();
-			if (ad.getMembers().stream().anyMatch(m -> m.getAccountHash() == hash)) {
-				return true;
-			}
+		if (memberByAccount(ad, in.accountHash()) != null) {
+			return true;
 		}
 		return senderName != null && memberByName(ad, senderName) != null;
+	}
+
+	/**
+	 * The member of {@code ad} behind {@code accountHash}: by hash, or -- for a member the host could only
+	 * report by id and the server has not yet resolved -- by the public id derived from the hash.
+	 */
+	private net.osparty.api.model.Member memberByAccount(Advertisement ad, Long accountHash) {
+		if (ad.getMembers() == null || accountHash == null || accountHash == 0) {
+			return null;
+		}
+		String playerId = playerIds.of(accountHash);
+		for (net.osparty.api.model.Member m : ad.getMembers()) {
+			if (m == null) {
+				continue;
+			}
+			if (m.getAccountHash() == accountHash
+				|| (m.getAccountHash() == 0 && playerId != null && playerId.equals(m.getPlayerId()))) {
+				return m;
+			}
+		}
+		return null;
 	}
 
 	private static net.osparty.api.model.Member memberByName(Advertisement ad, String normalizedName) {
@@ -1698,22 +1804,23 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		if (!authorizeWrite(sub, id, in.key())) {
 			return;
 		}
-		if (in.accountHash() == null || in.accountHash() == 0) {
+		// The host names the member by public id; a hash is what a plugin from before the ids still sends.
+		long target = in.accountHash() != null ? in.accountHash() : playerIds.resolve(in.playerId());
+		if (target == 0) {
 			return;
 		}
 		Advertisement ad = store.findById(id).orElse(null);
 		if (ad == null || ad.getDiscordChannelId() == null) {
-			log.info("kickVoiceMember party={} accountHash={}: no channel, skipping", id, in.accountHash());
+			log.info("kickVoiceMember party={} accountHash={}: no channel, skipping", id, target);
 			return;
 		}
-		String discordId = discordLinks.discordIdForAccountHash(in.accountHash()).orElse(null);
+		String discordId = discordLinks.discordIdForAccountHash(target).orElse(null);
 		if (discordId == null) {
-			log.info("kickVoiceMember party={} accountHash={}: member not Discord-linked, skipping",
-				id, in.accountHash());
+			log.info("kickVoiceMember party={} accountHash={}: member not Discord-linked, skipping", id, target);
 			return;
 		}
 		log.info("kickVoiceMember party={} accountHash={} -> revoking + disconnecting Discord user {} from channel {}",
-			id, in.accountHash(), discordId, ad.getDiscordChannelId());
+			id, target, discordId, ad.getDiscordChannelId());
 		voice.revokeAccess(ad.getDiscordChannelId(), discordId);
 		voice.disconnectFromChannel(ad.getDiscordChannelId(), discordId);
 	}
@@ -2022,8 +2129,9 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		}
 		long v = version.incrementAndGet();
 		// The wire boundary for created ads: drop the server-only fields before they are serialised into a
-		// batch. Deltas carry none of these fields, so `updated` needs no projection. A fresh local rather
-		// than reassigning the param, which the batch-building lambda below captures.
+		// batch. Deltas are built as their public view (AdvertisementDelta.diff), so `updated` needs no
+		// projection. A fresh local rather than reassigning the param, which the batch-building lambda below
+		// captures.
 		final List<Advertisement> wireCreated = withoutServerOnlyFields(created);
 		// Computed once per tick, and empty on virtually every tick.
 		java.util.Set<String> hiddenIds = null;
@@ -2299,10 +2407,21 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 
 	record Inbound(String type, String activity, AdvertisementRequest request, AdvertisementUpdate patch, String id, String key,
 		String code, String host, Long accountHash, Boolean visible, String newKey, String name, String target,
+		/**
+		 * Sent with {@code kickVoiceMember}: the target's public id. A client only ever learns other players'
+		 * ids, never their hashes, so this is the one way it can name somebody other than itself.
+		 */
+		String playerId,
 		/** Sent with {@code revokeDevice}/{@code renameDevice}: the id (token digest) of the target device. */
 		String deviceId,
 		/** Sent with {@code renameDevice}: the new label. */
 		String label,
+		/**
+		 * Sent with {@code report}: the reporter's free-text account of what is wrong. Optional, and
+		 * sanitized server-side ({@link #sanitizeReportDescription}) because the client cannot be
+		 * trusted to have done so.
+		 */
+		String description,
 		/**
 		 * Sent with {@code discordRecoveryPoll}: the secret handed back by {@code startDiscordRecovery}.
 		 * Held by the client rather than the session so a reconnect mid-flow does not lose an authorisation
@@ -2313,6 +2432,8 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 		String hostAccountType,
 		/** Sent with {@code subscribe}: this client can read gzipped binary frames. Absent means it cannot. */
 		Boolean compress,
+		/** Sent with {@code similar}: whether the party being created is the activity's hard mode. */
+		Boolean hardMode,
 		/**
 		 * Sent with {@code subscribe} by a client that still holds a board: the revision it last applied.
 		 * Answered with the changes since, or with a whole board when it has been away too long.
@@ -2380,6 +2501,10 @@ public class BoardBroadcaster implements net.osparty.api.party.HostedAds {
 
 		static Outbound byCode(long version, String code, Advertisement ad) {
 			return new Outbound("byCode", version, null, ad, code, null, null, null, null, null, null, null, null, null);
+		}
+
+		static Outbound similar(long version, List<Advertisement> ads) {
+			return new Outbound("similar", version, ads, null, null, null, null, null, null, null, null, null, null, null);
 		}
 
 		static Outbound byHost(long version, String host, Advertisement ad) {

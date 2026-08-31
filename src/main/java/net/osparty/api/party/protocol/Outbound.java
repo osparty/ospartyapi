@@ -50,6 +50,7 @@ public record Outbound(
 	String newHostKey,
 	String newHostName,
 	Boolean hostStays,
+	String text,
 	Long retryAfterMs,
 	@JsonProperty("u") List<MemberUpdate> updates,
 	JsonNode meta) {
@@ -166,6 +167,11 @@ public record Outbound(
 			.world(world).build();
 	}
 
+	/** A line of party chat from {@code memberId}, under the name the room holds for them. */
+	public static Outbound chat(long memberId, String name, String text) {
+		return new Builder("chat").memberId(memberId).name(name).text(text).build();
+	}
+
 	/** Host → one member: how to actually join the raid (FC / notice board / obelisk). Targeted delivery. */
 	public static Outbound fcRequest(long memberId, String host, String kind, String friendsChat) {
 		return new Builder("fcRequest").memberId(memberId).host(host).kind(kind).friendsChat(friendsChat)
@@ -227,13 +233,13 @@ public record Outbound(
 	 * before this existed.
 	 *
 	 * <p>{@code playerId} is the public name for the account behind this member: stable across a rename, and
-	 * safe to show to anyone. It is what {@code accountHash} should have been on this frame all along --
-	 * the hash is the thing a client asserts to claim an identity, so putting it on a frame sent to other
-	 * people hands out the one input needed to impersonate them. Both ride the roster while clients that
-	 * only understand the hash are still connecting; the hash comes off once they are not.
+	 * safe to show to anyone. It is the only identity this frame carries. The account hash used to ride
+	 * beside it, and came off once every client read the id instead -- the hash is the thing a client asserts
+	 * to claim an identity, so putting it on a frame sent to other people handed out the one input needed to
+	 * impersonate them.
 	 */
 	@JsonInclude(JsonInclude.Include.NON_NULL)
-	public record RosterEntry(@JsonProperty("m") long memberId, String name, long accountHash, String playerId,
+	public record RosterEntry(@JsonProperty("m") long memberId, String name, String playerId,
 		String status, String role, boolean learner, boolean teacher, boolean offline) {
 	}
 
@@ -268,6 +274,7 @@ public record Outbound(
 		private String newHostKey;
 		private String newHostName;
 		private Boolean hostStays;
+		private String text;
 		private Long retryAfterMs;
 		private JsonNode meta;
 
@@ -415,6 +422,11 @@ public record Outbound(
 			return this;
 		}
 
+		public Builder text(String v) {
+			this.text = v;
+			return this;
+		}
+
 		public Builder retryAfterMs(Long v) {
 			this.retryAfterMs = v;
 			return this;
@@ -428,7 +440,8 @@ public record Outbound(
 		public Outbound build() {
 			return new Outbound(type, memberId, status, host, capacity, locked, closed, discordUrl, members,
 				state, x, y, plane, color, name, detail, nodeId, checkId, starter, kind, friendsChat,
-				npcIndex, weapon, hit, world, newHostKey, newHostName, hostStays, retryAfterMs, updates, meta);
+				npcIndex, weapon, hit, world, newHostKey, newHostName, hostStays, text, retryAfterMs, updates,
+				meta);
 		}
 	}
 }

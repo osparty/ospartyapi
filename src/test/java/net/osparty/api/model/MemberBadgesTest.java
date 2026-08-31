@@ -53,6 +53,7 @@ class MemberBadgesTest {
 		cur.setMembers(List.of(badged));
 
 		AdvertisementDelta delta = AdvertisementDelta.diff(prev, cur);
-		assertEquals(List.of(badged), delta.members());
+		// The badge change drives the delta; what rides it is the public view, with the hash off.
+		assertEquals(List.of(new Member("Host", 0L, List.of("developer"))), delta.members());
 	}
 }

@@ -133,7 +133,7 @@ class AdReportSocketTest {
 			String id = host(hostSession, a, hostName, "k-rep", "cheap fire cape service");
 			identify(reporterSession, 55L, "ConcernedPlayer");
 
-			report(reporterSession, id);
+			report(reporterSession, id, "selling capes in the party chat too");
 
 			awaitCondition(() -> !reports.all().isEmpty(), "report persisted");
 			AdReport stored = reports.all().get(0);
@@ -143,6 +143,7 @@ class AdReportSocketTest {
 			assertThat(stored.getDescription()).isEqualTo("cheap fire cape service");
 			assertThat(stored.getReporterName()).isEqualTo("concernedplayer");
 			assertThat(stored.getReporterAccountHash()).isEqualTo(55L);
+			assertThat(stored.getReporterDescription()).isEqualTo("selling capes in the party chat too");
 			assertThat(stored.getStatus()).isEqualTo(AdReport.STATUS_PENDING);
 			// The whole advertisement is kept verbatim: it is the only evidence once the ad TTLs out.
 			assertThat(stored.getAdSnapshot()).contains("\"host\":\"" + hostName + "\"");
@@ -151,6 +152,8 @@ class AdReportSocketTest {
 			assertThat(published.requests).hasSize(1);
 			assertThat(published.requests.get(0).host()).isEqualTo(hostName);
 			assertThat(published.requests.get(0).reportId()).isEqualTo(stored.getId());
+			assertThat(published.requests.get(0).reporterDescription())
+				.isEqualTo("selling capes in the party chat too");
 			awaitCondition(() -> reports.all().get(0).isNotified(), "report marked notified");
 		}
 		finally {
@@ -272,10 +275,34 @@ class AdReportSocketTest {
 		}
 	}
 
+	/**
+	 * The description is the one free-text field a reporter types, so it is the one that has to come
+	 * out storable whatever went in: control characters blanked, whitespace-only folded to null, and
+	 * an oversized value truncated to the column's width rather than failing the insert — a failed
+	 * insert would let a host make their ad unreportable by baiting oversized descriptions.
+	 */
+	@Test
+	void reportDescriptionsAreSanitizedNotTrusted() {
+		assertThat(BoardBroadcaster.sanitizeReportDescription(null)).isNull();
+		assertThat(BoardBroadcaster.sanitizeReportDescription("   \t \n ")).isNull();
+		assertThat(BoardBroadcaster.sanitizeReportDescription("  plain reason  "))
+			.isEqualTo("plain reason");
+		assertThat(BoardBroadcaster.sanitizeReportDescription("line one\nline two"))
+			.isEqualTo("line one\nline two");
+		assertThat(BoardBroadcaster.sanitizeReportDescription("a\u001b[31mred\u001b[0mb\u0000c"))
+			.isEqualTo("a [31mred [0mb c");
+		assertThat(BoardBroadcaster.sanitizeReportDescription("x".repeat(5000))).hasSize(500);
+	}
+
 	// --- helpers -------------------------------------------------------------------------------
 
 	private void report(WebSocketSession session, String partyId) throws Exception {
 		send(session, "{\"type\":\"report\",\"id\":\"" + partyId + "\"}");
+	}
+
+	private void report(WebSocketSession session, String partyId, String description) throws Exception {
+		send(session, "{\"type\":\"report\",\"id\":\"" + partyId + "\",\"description\":\""
+			+ description + "\"}");
 	}
 
 	private void identify(WebSocketSession session, long accountHash, String name) throws Exception {

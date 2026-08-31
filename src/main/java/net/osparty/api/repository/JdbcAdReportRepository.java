@@ -18,6 +18,7 @@ public class JdbcAdReportRepository implements AdReportRepository {
 		id, created_at, party_id, host_name, host_name_raw, host_account_hash, activity,
 		description, world, capacity, party_size, invite_code, ad_snapshot::text AS ad_snapshot,
 		reporter_name, reporter_account_hash, reporter_session_id, reporter_ip_hash,
+		reporter_description,
 		status, reviewed_at, reviewed_by_discord_id, reviewed_by_discord_name, notified,
 		discord_channel_id, discord_message_id, resulting_ban_id
 		""";
@@ -36,8 +37,8 @@ public class JdbcAdReportRepository implements AdReportRepository {
 				INSERT INTO ad_report (party_id, host_name, host_name_raw, host_account_hash,
 					activity, description, world, capacity, party_size, invite_code, ad_snapshot,
 					reporter_name, reporter_account_hash, reporter_session_id, reporter_ip_hash,
-					status)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, ?, ?)
+					reporter_description, status)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, ?, ?, ?)
 				RETURNING id
 				""")
 			.params(report.getPartyId(), report.getHostName(), report.getHostNameRaw(),
@@ -46,7 +47,7 @@ public class JdbcAdReportRepository implements AdReportRepository {
 				report.getInviteCode(), report.getAdSnapshot(),
 				report.getReporterName(), report.getReporterAccountHash(),
 				report.getReporterSessionId(), report.getReporterIpHash(),
-				report.getStatus())
+				report.getReporterDescription(), report.getStatus())
 			.query(Long.class)
 			.single();
 	}
@@ -122,6 +123,7 @@ public class JdbcAdReportRepository implements AdReportRepository {
 		report.setReporterAccountHash(JdbcBanRepository.nullableLong(rs, "reporter_account_hash"));
 		report.setReporterSessionId(rs.getString("reporter_session_id"));
 		report.setReporterIpHash(rs.getString("reporter_ip_hash"));
+		report.setReporterDescription(rs.getString("reporter_description"));
 		report.setStatus(rs.getString("status"));
 		report.setReviewedAt(JdbcBanRepository.instant(rs, "reviewed_at"));
 		report.setReviewedByDiscordId(rs.getString("reviewed_by_discord_id"));

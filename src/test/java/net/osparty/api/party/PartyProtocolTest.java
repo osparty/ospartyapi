@@ -348,7 +348,9 @@ class PartyProtocolTest {
 
 		JsonNode roster = last(hostOut, "roster");
 		assertThat(nameOf(roster, memberId)).isEqualTo("Mem");
-		assertThat(accountHashOf(roster, memberId)).isEqualTo(222);
+		assertThat(playerIdOf(roster, memberId)).isEqualTo(PLAYER_IDS.of(222));
+		// The id is the only identity a roster carries: the hash behind it never reaches another member.
+		assertThat(entryOf(roster, memberId).has("accountHash")).isFalse();
 	}
 
 	@Test
@@ -807,6 +809,56 @@ class PartyProtocolTest {
 	}
 
 	@Test
+	void chatFansOutUnderTheNameTheRoomHolds() throws Exception {
+		long memberId = hostWithAdmittedMember();
+
+		send(member, "{\"t\":\"chat\",\"text\":\"  gz all  \"}");
+		JsonNode chat = last(hostOut, "chat");
+		assertThat(chat.get("m").asLong()).isEqualTo(memberId);
+		assertThat(chat.get("name").asText()).isEqualTo("Mem");
+		assertThat(chat.get("text").asText()).isEqualTo("gz all");
+		// Not echoed: the sender shows its own line the moment it sends it.
+		assertThat(last(memberOut, "chat")).isNull();
+	}
+
+	@Test
+	void chatDropsControlCharactersBlankLinesAndAnythingPastTheChatboxLimit() throws Exception {
+		hostWithAdmittedMember();
+
+		send(member, "{\"t\":\"chat\",\"text\":\"   \"}");
+		assertThat(last(hostOut, "chat")).isNull();
+
+		send(member, "{\"t\":\"chat\",\"text\":\"a\\u0000b\\nc\"}");
+		assertThat(last(hostOut, "chat").get("text").asText()).isEqualTo("abc");
+
+		send(member, "{\"t\":\"chat\",\"text\":\"" + "x".repeat(3 * PartyRoom.MAX_CHAT_LENGTH) + "\"}");
+		assertThat(last(hostOut, "chat").get("text").asText()).hasSize(PartyRoom.MAX_CHAT_LENGTH);
+	}
+
+	@Test
+	void chatIsHeldToACeilingPerMember() throws Exception {
+		hostWithAdmittedMember();
+
+		for (int i = 0; i < PartyRoom.CHAT_PER_WINDOW + 5; i++) {
+			send(member, "{\"t\":\"chat\",\"text\":\"line " + i + "\"}");
+		}
+		assertThat(countOf(hostOut, "chat")).isEqualTo(PartyRoom.CHAT_PER_WINDOW);
+		// One member's ceiling is its own: the host still gets through.
+		send(host, "{\"t\":\"chat\",\"text\":\"still here\"}");
+		assertThat(last(memberOut, "chat").get("text").asText()).isEqualTo("still here");
+	}
+
+	@Test
+	void pendingApplicantCannotChat() throws Exception {
+		send(host, "{\"t\":\"host\",\"room\":\"r\",\"hostName\":\"Host\",\"capacity\":2}");
+		send(member, "{\"t\":\"join\",\"room\":\"r\",\"name\":\"Mem\"}"); // stays PENDING
+
+		send(member, "{\"t\":\"chat\",\"text\":\"let me in\"}");
+
+		assertThat(last(hostOut, "chat")).isNull();
+	}
+
+	@Test
 	void fcRequestReachesOnlyTheTargetAndOnlyFromTheHost() throws Exception {
 		long memberId = hostWithAdmittedMember();
 
@@ -1181,13 +1233,18 @@ class PartyProtocolTest {
 		return null;
 	}
 
-	private static long accountHashOf(JsonNode roster, long memberId) {
+	private static String playerIdOf(JsonNode roster, long memberId) {
+		JsonNode entry = entryOf(roster, memberId);
+		return entry == null || !entry.hasNonNull("playerId") ? null : entry.get("playerId").asText();
+	}
+
+	private static JsonNode entryOf(JsonNode roster, long memberId) {
 		for (JsonNode m : roster.get("members")) {
 			if (m.get("m").asLong() == memberId) {
-				return m.get("accountHash").asLong();
+				return m;
 			}
 		}
-		return 0;
+		return null;
 	}
 
 	private static String statusOf(JsonNode roster, long memberId) {

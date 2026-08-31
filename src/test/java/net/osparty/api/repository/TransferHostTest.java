@@ -78,11 +78,32 @@ class TransferHostTest {
 
 	/**
 	 * The member list is deliberately left alone across the transfer, which is what makes member zero
-	 * the wrong answer: without the hash on the delta a client reading it back from the roster keeps
+	 * the wrong answer: without the id on the delta a client reading it back from the roster keeps
 	 * matching blocks and favourites against the host that just handed the party over.
 	 */
 	@Test
-	void diffCarriesHostAccountHashWhenTheHostChanges() {
+	void diffCarriesHostPlayerIdWhenTheHostChanges() {
+		Advertisement prev = new Advertisement();
+		prev.setId("p1");
+		prev.setActivity("cox");
+		prev.setHost("OldHost");
+		prev.setHostPlayerId("OLD0-HOST-0000");
+		prev.setMembers(List.of(new Member("OldHost", 1L)));
+		Advertisement cur = new Advertisement();
+		cur.setId("p1");
+		cur.setActivity("cox");
+		cur.setHost("NewHost");
+		cur.setHostPlayerId("NEW0-HOST-0000");
+		cur.setMembers(List.of(new Member("OldHost", 1L)));
+
+		AdvertisementDelta delta = AdvertisementDelta.diff(prev, cur);
+		assertNotNull(delta);
+		assertEquals("NEW0-HOST-0000", delta.hostPlayerId());
+	}
+
+	/** The hash moves with the host on the stored ad, and only there: a delta never carries one. */
+	@Test
+	void diffNeverCarriesAnAccountHash() {
 		Advertisement prev = new Advertisement();
 		prev.setId("p1");
 		prev.setActivity("cox");
@@ -94,11 +115,14 @@ class TransferHostTest {
 		cur.setActivity("cox");
 		cur.setHost("NewHost");
 		cur.setHostAccountHash(2L);
-		cur.setMembers(List.of(new Member("OldHost", 1L)));
+		cur.setMembers(List.of(new Member("OldHost", 1L), new Member("NewHost", 2L)));
 
 		AdvertisementDelta delta = AdvertisementDelta.diff(prev, cur);
 		assertNotNull(delta);
-		assertEquals(2L, delta.hostAccountHash());
+		assertEquals(2, delta.members().size());
+		assertEquals(0L, delta.members().get(0).getAccountHash());
+		assertEquals(0L, delta.members().get(1).getAccountHash());
+		assertEquals("NewHost", delta.members().get(1).getName());
 	}
 
 	/** Same story as the hash for the badge beside the name: it is stamped on the ad, not read off a member. */
@@ -121,19 +145,19 @@ class TransferHostTest {
 	}
 
 	@Test
-	void diffOmitsHostAccountHashWhenUnchanged() {
+	void diffOmitsHostPlayerIdWhenUnchanged() {
 		Advertisement prev = new Advertisement();
 		prev.setId("p1");
 		prev.setHost("OldHost");
-		prev.setHostAccountHash(7L);
+		prev.setHostPlayerId("SAME-HOST-0000");
 		Advertisement cur = new Advertisement();
 		cur.setId("p1");
 		cur.setHost("NewHost");
-		cur.setHostAccountHash(7L);
+		cur.setHostPlayerId("SAME-HOST-0000");
 
 		AdvertisementDelta delta = AdvertisementDelta.diff(prev, cur);
 		assertNotNull(delta);
-		assertNull(delta.hostAccountHash());
+		assertNull(delta.hostPlayerId());
 	}
 
 	@Test

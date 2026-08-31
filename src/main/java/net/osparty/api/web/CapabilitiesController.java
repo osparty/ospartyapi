@@ -33,10 +33,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class CapabilitiesController {
 	/**
 	 * @return {@code partyV2} — the live party is served at all; {@code mergedSocket} — both protocols are
-	 *     carried on one connection at {@code /api/ws}, so a client need not hold two.
+	 *     carried on one connection at {@code /api/ws}, so a client need not hold two;
+	 *     {@code similarParties} — the board answers {@code similar}, so a client can ask what is already
+	 *     running before it advertises the same thing.
 	 */
 	@GetMapping({ "/api/v1/capabilities", "//api/v1/capabilities" })
 	public Map<String, Boolean> capabilities() {
-		return Map.of("partyV2", true, "mergedSocket", true);
+		return Map.of("partyV2", true, "mergedSocket", true, "similarParties", true);
 	}
 }

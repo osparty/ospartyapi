@@ -180,7 +180,8 @@ class LiquibaseMigrationTest {
 			"003-1-create-discord-link", "003-2-create-account-preference",
 			"004-1-create-data-migration",
 			"005-1-create-account-credential", "005-2-create-account-enrolment-log",
-			"006-1-create-account-recovery-code", "006-2-add-discord-link-verified");
+			"006-1-create-account-recovery-code", "006-2-add-discord-link-verified",
+			"007-1-add-reporter-description");
 		// A second startup must be a no-op; Liquibase records checksums, so a changed file would
 		// have failed the context refresh above rather than reaching this assertion.
 		assertThat(db.sql("SELECT count(*) FROM databasechangeloglock").query(Integer.class).single())

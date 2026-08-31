@@ -229,7 +229,7 @@ public class DiscordBadgeService {
 		List<Member> enriched = new ArrayList<>(members.size());
 		for (Member member : members) {
 			enriched.add(new Member(member.getName(), member.getAccountHash(),
-				badgesByHash.get(member.getAccountHash())));
+				badgesByHash.get(member.getAccountHash()), member.getPlayerId()));
 		}
 		Advertisement copy = Advertisement.copyOf(ad);
 		copy.setMembers(enriched);

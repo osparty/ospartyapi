@@ -10,6 +10,7 @@ import net.osparty.api.model.Advertisement;
 import net.osparty.api.model.Member;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -37,6 +38,12 @@ import org.springframework.stereotype.Service;
  * Crockford base32 characters is 60 bits, which holds the same population under a one-in-a-million collision
  * chance. Crockford because these get read aloud and typed back: no I, L, O or U, so nothing reads as
  * something else.
+ *
+ * <p><b>The way back.</b> Clients only ever learn each other's ids, so a host describing its party names the
+ * members by id -- and the server still keys badges, voice access and bans on the hash. {@link #remember}
+ * records every account the live party layer seats under the id derived for it, and {@link #resolve} is the
+ * server-only lookup that turns an id a client hands back into that hash. The id stays non-reversible to
+ * everyone but us.
  */
 @Service
 public class PlayerIdService {
@@ -56,8 +63,15 @@ public class PlayerIdService {
 	private static final String DEV_SALT = "osparty-dev-salt-not-for-production";
 
 	private final byte[] salt;
+	private final PlayerIdIndex index;
 
-	public PlayerIdService(@Value("${app.auth.player-id-salt:}") String salt) {
+	/** Ids over an in-memory index: for tests and anything else that builds this by hand. */
+	public PlayerIdService(String salt) {
+		this(salt, new LocalPlayerIdIndex());
+	}
+
+	@Autowired
+	public PlayerIdService(@Value("${app.auth.player-id-salt:}") String salt, PlayerIdIndex index) {
 		if (salt == null || salt.isBlank()) {
 			log.error("app.auth.player-id-salt is not set: falling back to the public development salt. "
 				+ "Player ids are derivable by anyone until this is configured.");
@@ -66,6 +80,7 @@ public class PlayerIdService {
 		else {
 			this.salt = salt.getBytes(StandardCharsets.UTF_8);
 		}
+		this.index = index;
 	}
 
 	/**
@@ -93,15 +108,59 @@ public class PlayerIdService {
 	}
 
 	/**
-	 * Stamp {@code playerId} onto a copy of each ad's member list, leaving the stored/internal objects and
-	 * anything with no members untouched.
+	 * Record an account the server has just seen, so its public id can be turned back into this hash later.
+	 * Called wherever a connection tells us who it is; a no-op for "no account".
+	 */
+	public void remember(long accountHash) {
+		String id = of(accountHash);
+		if (id != null) {
+			index.put(id, accountHash);
+		}
+	}
+
+	/** The account hash behind {@code playerId}, or 0 when the server has never seen that account. */
+	public long resolve(String playerId) {
+		return playerId == null || playerId.isBlank() ? 0 : index.get(playerId);
+	}
+
+	/**
+	 * A host's member list as it arrives, with each member the client could only name by id turned back into
+	 * one the server can key on. A member the client sent with a hash is left alone (an older plugin); one
+	 * whose id resolves becomes a plain hash-carrying member, with the id dropped because
+	 * {@link #enrichAds} derives it again on the way out; one whose id does not resolve keeps the id it came
+	 * with, so it still shows as itself on the board even before the server can attach anything to it.
 	 *
-	 * <p>The board ad's member list is a second place {@code accountHash} rides to a client -- separate
-	 * from, and touched by none of, the fix that stopped it riding the live-party payload (see
+	 * <p>The shape produced is deliberately the one a stored ad already holds -- name plus hash, nothing
+	 * else -- so that a heartbeat carrying the same roster compares equal to what is stored and is not
+	 * announced as a change.
+	 */
+	public List<Member> resolveMembers(List<Member> members) {
+		if (members == null || members.isEmpty()) {
+			return members;
+		}
+		List<Member> out = new ArrayList<>(members.size());
+		for (Member member : members) {
+			if (member == null || member.getAccountHash() != 0 || member.getPlayerId() == null) {
+				out.add(member);
+				continue;
+			}
+			long hash = resolve(member.getPlayerId());
+			out.add(hash != 0 ? new Member(member.getName(), hash)
+				: new Member(member.getName(), 0, member.getBadges(), member.getPlayerId()));
+		}
+		return out;
+	}
+
+	/**
+	 * Stamp {@code playerId} onto a copy of each ad -- its host, and each member of its list -- leaving the
+	 * stored/internal objects and anything with nothing to stamp untouched.
+	 *
+	 * <p>The board ad's member list is a second place {@code accountHash} used to ride to a client --
+	 * separate from, and touched by none of, the fix that stopped it riding the live-party payload (see
 	 * WEBSOCKET_AUTH_RESEARCH.md §10.3). It is broadcast to every board subscriber, not just party members,
 	 * on every {@code hosted}/{@code created}/{@code updated}/{@code snapshot} frame. This is the wire-side
-	 * substitute; {@code accountHash} keeps riding alongside it during the transition, the same as it does
-	 * on the live-party roster, and is dropped only once client adoption is measured.
+	 * substitute; the hash itself is dropped at the broadcaster's wire boundary, so what a client sees of
+	 * anyone but itself is the id and nothing else.
 	 *
 	 * <p>Same shape as {@link net.osparty.api.service.DiscordBadgeService#enrichAds}, called at the same
 	 * handful of sites, immediately after it: an ad's members are enriched with badges and a player id right
@@ -116,27 +175,31 @@ public class PlayerIdService {
 	}
 
 	private Advertisement enrich(Advertisement ad) {
+		String hostPlayerId = of(ad.getHostAccountHash());
 		List<Member> members = ad.getMembers();
-		if (members == null || members.isEmpty()) {
-			return ad;
-		}
-		boolean any = false;
-		for (Member member : members) {
-			if (member.getAccountHash() != 0) {
-				any = true;
-				break;
+		boolean anyMember = false;
+		if (members != null) {
+			for (Member member : members) {
+				if (member.getAccountHash() != 0) {
+					anyMember = true;
+					break;
+				}
 			}
 		}
-		if (!any) {
+		if (hostPlayerId == null && !anyMember) {
 			return ad;
 		}
-		List<Member> enriched = new ArrayList<>(members.size());
-		for (Member member : members) {
-			enriched.add(new Member(member.getName(), member.getAccountHash(), member.getBadges(),
-				of(member.getAccountHash())));
-		}
 		Advertisement copy = Advertisement.copyOf(ad);
-		copy.setMembers(enriched);
+		copy.setHostPlayerId(hostPlayerId);
+		if (anyMember) {
+			List<Member> enriched = new ArrayList<>(members.size());
+			for (Member member : members) {
+				// A member the server could not put a hash behind keeps the id its host reported for it.
+				String playerId = member.getAccountHash() != 0 ? of(member.getAccountHash()) : member.getPlayerId();
+				enriched.add(new Member(member.getName(), member.getAccountHash(), member.getBadges(), playerId));
+			}
+			copy.setMembers(enriched);
+		}
 		return copy;
 	}
 

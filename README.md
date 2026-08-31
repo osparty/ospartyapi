@@ -112,8 +112,9 @@ created/reclaimed the ad (the bound *owner session*) **or** it carries the corre
 `transferHost` re-keys the credential to `newKey` so the old host's key stops
 working, and unbinds the old session — the new host adopts the ad by `resume`ing
 with `newKey`. It also re-stamps what the board shows about *who* runs the ad:
-`hostAccountHash` (looked up from the members) and `hostAccountType` (sent with
-the frame; an absent one is stored as `NORMAL`, never left as the old host's).
+`hostAccountHash` (looked up from the members; server-side only, clients see the
+derived `hostPlayerId`) and `hostAccountType` (sent with the frame; an absent one
+is stored as `NORMAL`, never left as the old host's).
 
 **The socket is the keep-alive.** While a hosting session is open the server
 refreshes that ad's TTL every `app.ws.touch-interval-ms`; there is no periodic
@@ -243,6 +244,7 @@ empty patch is a pure TTL touch.
   "id": "1000",
   "activity": "cox",
   "host": "Zezima",
+  "hostPlayerId": "ABCD-EFGH-JKMN",
   "description": "Normal CM, exp only",
   "size": 1,
   "capacity": 4,
@@ -254,7 +256,7 @@ empty patch is a pure TTL touch.
   "passphrase": "wine-of-zamorak-…",
   "minKillCount": 500,
   "minHardModeKillCount": 50,
-  "members": [{ "name": "Zezima", "accountHash": 123456789, "badges": ["…"] }],
+  "members": [{ "name": "Zezima", "playerId": "ABCD-EFGH-JKMN", "badges": ["…"] }],
   "privateAd": false,
   "inviteCode": "Y2Y3D9",
   "lootRule": "SPLIT",
@@ -271,9 +273,14 @@ empty patch is a pure TTL touch.
 ```
 
 `size`/`members` are advisory (the real roster lives in the P2P room);
-`inviteCode` is server-generated. A `Member` deserialises from either a bare
-name string or a `{name, accountHash, badges}` object, so old clients keep
-working.
+`inviteCode` is server-generated. No account hash ever leaves the server on an
+ad: the host's is stored (bans, voice, badges) but only its derived
+`hostPlayerId` is broadcast, and members are named by `playerId` the same way.
+A host reports its members by `playerId` in the `update` patch; the server
+resolves each back to the hash it recorded when that account joined a live
+room (`pid:{playerId}` in Redis). A `Member` deserialises from either a bare
+name string or a `{name, accountHash?, playerId?, badges}` object, so old
+clients keep working.
 
 ## Configuration (`application.yml`)
 
